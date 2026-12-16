@@ -81,7 +81,8 @@ Generated data lives in `backend/data/` (ignored by git).
 | `rgb.tif` | True colour |
 | `dem.tif` | Elevation in metres, at the chosen resolution |
 | `heightmap16.png`, `heightmap.r16` | 16-bit heightmap, (2^k+1)² up to 8193², for Unity/Unreal/Godot |
-| `texture.jpg` | Colour texture |
+| `texture.jpg` | Colour texture, enhanced from the reflectance bands (same curve for all tiles) |
+| `normalmap.jpg` | Terrain normal map up to 4096² (R = east, G = north, B = up) |
 | `heightmap.f32` | 3D viewer heightmap: vertex-aligned, 1-sample border |
 
 ## 3D level of detail
@@ -90,3 +91,15 @@ Each tile is split into 4×4 to 8×8 chunks (about 256 mesh segments each). Ever
 its distance to the camera: full detail nearby, half as many vertices per edge for each
 doubling of distance. Skirts hide cracks where neighbouring chunks are at different levels.
 Mipmapped textures do the same for imagery.
+
+## Terrain look
+
+Sentinel-2 is 10 m per pixel, so the viewer adds detail in three ways:
+- **Colour:** the texture is built from the reflectance bands with a brighter, more
+  saturated curve than the standard true-colour image. Brightness and saturation are
+  adjustable in the viewer.
+- **Relief shading:** a normal map baked from the elevation data (up to 2048² per tile in
+  the viewer) lights every pixel, so relief stays sharp even where the mesh is coarse.
+  Sun direction, sun height and shading strength are adjustable.
+- **Close-up detail:** procedural noise within about 3 km of the camera, stronger on
+  steep slopes. It looks better, but the detail is synthetic.

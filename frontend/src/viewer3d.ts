@@ -11,6 +11,7 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+import { setSun, sharedUniforms, terrainMaterial, type TerrainUniforms } from './terrainMaterial';
 
 interface TileMeta {
   tile_id: string; epsg: number; bounds: [number, number, number, number];
@@ -25,12 +26,12 @@ const SKY = 0xb9d3ea;
 class Chunk {
   readonly meshes: (THREE.Mesh | undefined)[] = [];
   readonly box = new THREE.Box3();
-  readonly material: THREE.MeshLambertMaterial;
+  readonly material: THREE.ShaderMaterial;
   level = -1;
 
   constructor(readonly tile: TerrainTile, readonly r0: number, readonly c0: number, readonly n: number,
-              texture: THREE.Texture) {
-    this.material = new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide });
+              material: THREE.ShaderMaterial) {
+    this.material = material;
     let lo = Infinity, hi = -Infinity;
     for (let r = r0; r <= r0 + n; r++) for (let c = c0; c <= c0 + n; c++) {
       const h = tile.h(r, c);
@@ -63,12 +64,14 @@ class TerrainTile {
   readonly chunkSize: number;
 
   constructor(readonly meta: TileMeta, private readonly heights: Float32Array,
-              readonly texture: THREE.Texture, private readonly origin: [number, number]) {
+              readonly texture: THREE.Texture, readonly normalMap: THREE.Texture,
+              shared: TerrainUniforms, private readonly origin: [number, number]) {
     const k = chunksPerEdge(meta.segments);
     const n = meta.segments / k;
     this.chunkSize = meta.size / k;
     for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
-      this.chunks.push(new Chunk(this, i * n, j * n, n, texture));
+      // One material per chunk (they share textures and uniforms) so LOD tints can differ.
+      this.chunks.push(new Chunk(this, i * n, j * n, n, terrainMaterial(shared, texture, normalMap)));
     }
   }
 
@@ -84,24 +87,18 @@ class TerrainTile {
   }
 
   buildMesh(chunk: Chunk, level: number): THREE.Mesh {
-    const S = this.meta.segments, step2 = 2 * this.meta.step;
+    const S = this.meta.segments;
     const stride = 2 ** level, n = chunk.n / stride;
-    const v = new THREE.Vector3();
     const grid = (n + 1) * (n + 1);
     const vcount = grid + 4 * n;
-    const pos = new Float32Array(vcount * 3), nor = new Float32Array(vcount * 3), uv = new Float32Array(vcount * 2);
+    // No vertex normals: the shader lights the terrain from the normal map.
+    const pos = new Float32Array(vcount * 3), uv = new Float32Array(vcount * 2);
 
     const put = (i: number, R: number, C: number, drop: number) => {
       const p = this.local(R, C);
       pos[i * 3] = p.x;
       pos[i * 3 + 1] = this.h(R, C) - drop;
       pos[i * 3 + 2] = p.z;
-      // Normal by central differences of the full-resolution heights (the heightmap has a
-      // 1-sample border, so edge vertices get the same normal as in the neighbouring tile).
-      const dx = (this.h(R, C + 1) - this.h(R, C - 1)) / step2;
-      const dz = (this.h(R + 1, C) - this.h(R - 1, C)) / step2; // +z points south
-      v.set(-dx, 1, -dz).normalize();
-      nor[i * 3] = v.x; nor[i * 3 + 1] = v.y; nor[i * 3 + 2] = v.z;
       uv[i * 2] = C / S; uv[i * 2 + 1] = 1 - R / S;
     };
     const R = (r: number) => chunk.r0 + r * stride, C = (c: number) => chunk.c0 + c * stride;
@@ -135,7 +132,6 @@ class TerrainTile {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingSphere();
@@ -145,6 +141,7 @@ class TerrainTile {
   dispose() {
     this.chunks.forEach((c) => c.dispose());
     this.texture.dispose();
+    this.normalMap.dispose();
   }
 }
 
@@ -163,6 +160,8 @@ export class TerrainViewer {
 
   lodBias = 1;
   lodColors = false;
+  /** Lighting, detail and colour controls shared by all terrain chunks. */
+  readonly uniforms = sharedUniforms();
 
   constructor(private readonly container: HTMLElement, private readonly statsEl: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -170,10 +169,7 @@ export class TerrainViewer {
     container.appendChild(this.renderer.domElement);
     this.scene.background = new THREE.Color(SKY);
     this.scene.add(this.terrain);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x5a5040, 1.6));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-    sun.position.set(-1, 1.3, -0.4);
-    this.scene.add(sun);
+    setSun(this.uniforms, 225, 35); // from the south-west, 35 degrees up
 
     this.controls = new MapControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -184,7 +180,9 @@ export class TerrainViewer {
     this.resizeObs.observe(container);
   }
 
-  set exaggeration(v: number) { this.terrain.scale.y = v; }
+  set exaggeration(v: number) { this.terrain.scale.y = v; this.uniforms.exag.value = v; }
+
+  setSun(azimuthDeg: number, elevationDeg: number) { setSun(this.uniforms, azimuthDeg, elevationDeg); }
 
   set wireframe(v: boolean) { this.forEachChunk((c) => (c.material.wireframe = v)); }
 
@@ -211,13 +209,17 @@ export class TerrainViewer {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     let done = 0;
     await Promise.all(metas.map(async (m) => {
-      const [buf, tex] = await Promise.all([
-        fetch(`/files/${m.tile_id}/elev/${elevKey}/heightmap.f32`).then((r) => r.arrayBuffer()),
+      const elev = `/files/${m.tile_id}/elev/${elevKey}`;
+      const [buf, tex, nrm] = await Promise.all([
+        fetch(`${elev}/heightmap.f32`).then((r) => r.arrayBuffer()),
         loader.loadAsync(`/files/${m.tile_id}/${acq}/texture.jpg`),
+        loader.loadAsync(`${elev}/normalmap_view.jpg`),
       ]);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = maxAniso;
-      const tile = new TerrainTile(m, new Float32Array(buf), tex, origin);
+      nrm.colorSpace = THREE.NoColorSpace; // data, not colour
+      nrm.anisotropy = maxAniso;
+      const tile = new TerrainTile(m, new Float32Array(buf), tex, nrm, this.uniforms, origin);
       this.tiles.push(tile);
       this.terrain.add(tile.group);
       onProgress(++done, metas.length);
@@ -248,7 +250,7 @@ export class TerrainViewer {
         // One level coarser per doubling of distance beyond `ref`.
         const level = d < ref ? 0 : Math.min(c.maxLevel, Math.floor(Math.log2(d / ref)) + 1);
         c.setLevel(level, t.group);
-        c.material.color.setHex(this.lodColors ? LOD_TINTS[Math.min(level, LOD_TINTS.length - 1)] : 0xffffff);
+        c.material.uniforms.tint.value.setHex(this.lodColors ? LOD_TINTS[Math.min(level, LOD_TINTS.length - 1)] : 0xffffff);
       }
     }
     // Tight near/far planes keep depth precision without a (slow) logarithmic depth buffer.

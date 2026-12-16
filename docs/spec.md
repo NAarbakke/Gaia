@@ -36,6 +36,15 @@
 
 > i want to be able to choose between all fidelity/resolution levels for my elevation data
 
+### 5. Imagery detail
+
+> im not super impressed with the detail of the satellite imagery
+
+> do 1, 2, 3 and find Norge images. also, is there an api for vantor, if i have an account and subscription?
+
+(1 = better colour processing, 2 = relief shading from the elevation data, 3 = procedural
+close-up detail.)
+
 ## Requirements
 
 | # | Requirement | Status |
@@ -56,6 +65,8 @@
 | R14 | Version control with git | Done |
 | R15 | Kartverket elevation data (Norway) | Done: DTM and DOM, 1 m native, WCS + point API; Copernicus fills outside Norway |
 | R16 | Choose the elevation source | Done: picker in step 4; profiles use the same source |
+| R18 | Better-looking imagery: colour, relief shading, close-up detail | Done: enhanced texture, normal-map lighting, procedural detail, viewer sliders |
+| R19 | Higher-resolution imagery (Norge i bilder, Vantor) | Researched: Norge i bilder needs an access token; Vantor offers APIs with a subscription |
 | R17 | Choose any resolution level for elevation | Done: Kartverket 1–100 m, Copernicus 10–100 m. GIS DEM at full chosen resolution; game heightmap up to 8193²; browser mesh up to 2048 segments per tile |
 
 ## Decisions
@@ -80,6 +91,11 @@
   so neighbouring tiles have identical shared edges.
 
 ## Open items / ideas
+
+- Vantor (formerly Maxar) imagery as an optional high-resolution source, if a
+  subscription is available (Streaming API, OGC WMS/WMTS, API key)
+- Norge i bilder orthophotos, if access through a Norge digitalt agreement or a token
+  becomes available
 
 - glTF mesh export per tile
 - Cloud masking based on the scene classification band (SCL)

@@ -39,6 +39,7 @@ main { position: relative; flex: 1; height: 100%; }
 
 #viewer { position: absolute; inset: 0; z-index: 10; background: #b9d3ea; }
 #viewer canvas { display: block; }
-#viewer-ui { position: absolute; top: 10px; left: 10px; width: 250px; padding: 8px 10px; background: rgba(255, 255, 255, 0.92); border-radius: 6px; z-index: 1; }
-#viewer-ui input[type=range] { width: 120px; vertical-align: middle; }
+#viewer-ui { position: absolute; top: 10px; left: 10px; width: 270px; max-height: calc(100% - 20px); overflow-y: auto; padding: 8px 10px; background: rgba(255, 255, 255, 0.92); border-radius: 6px; z-index: 1; }
+#viewer-ui label { margin: 3px 0; font-size: 12px; }
+#viewer-ui input[type=range] { width: 110px; vertical-align: middle; }
 #viewer-stats { font: 11px/1.4 ui-monospace, monospace; white-space: pre; margin-top: 6px; }

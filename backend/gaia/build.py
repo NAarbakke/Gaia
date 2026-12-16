@@ -2,7 +2,8 @@
 products, so switching elevation source never re-downloads imagery and vice versa.
 
     tiles/<tile>/<acq>/              bands.tif scl.tif rgb.tif texture.jpg imagery.json
-    tiles/<tile>/elev/<source>_<r>m/ dem.tif heightmap.f32 heightmap16.png heightmap.r16 elevation.json
+    tiles/<tile>/elev/<source>_<r>m/ dem.tif heightmap.f32 heightmap16.png heightmap.r16
+                                     normalmap.jpg normalmap_view.jpg elevation.json
 """
 from __future__ import annotations
 
@@ -28,6 +29,11 @@ DEM_NODATA = -32768.0
 TEXTURE_MAX = 2048
 MESH_MAX = 2048      # browser 3D mesh: max segments per tile edge
 GAME_MAX_POW = 13    # game-engine heightmap: up to 2^13 + 1 = 8193 px per edge
+NORMAL_MAX = 4096    # normal map for downloads (px per edge)
+NORMAL_VIEW_MAX = 2048  # normal map loaded by the browser viewer
+# Bump when an output format changes; older builds are then upgraded on the next Build.
+IMAGERY_VERSION = 2  # 2: colour-enhanced texture made from the reflectance bands
+ELEVATION_VERSION = 2  # 2: normal maps
 
 
 # ---------- paths ----------
@@ -43,13 +49,19 @@ def elev_dir(tid: str, key: str) -> Path:
     return TILES_DIR / tid / "elev" / key
 
 
+def _version(path: Path) -> int:
+    try:
+        return json.loads(path.read_text()).get("version", 1)
+    except (OSError, ValueError):
+        return 0
+
+
 def imagery_built(tid: str, acq: str) -> bool:
-    d = imagery_dir(tid, acq)
-    return (d / "imagery.json").exists() or ((d / "meta.json").exists() and (d / "rgb.tif").exists())
+    return _version(imagery_dir(tid, acq) / "imagery.json") >= IMAGERY_VERSION
 
 
 def elevation_built(tid: str, key: str) -> bool:
-    return (elev_dir(tid, key) / "elevation.json").exists()
+    return _version(elev_dir(tid, key) / "elevation.json") >= ELEVATION_VERSION
 
 
 def is_built(tid: str, acq: str, key: str) -> bool:
@@ -132,13 +144,16 @@ def build_imagery(tid: str, acq: str) -> dict:
 
     # 12-band surface reflectance (digital numbers; scale/offset stored per band).
     bands, scales, offsets = [], [], []
+    # Earth Search stores harmonised values (the -0.1 offset of processing baseline 04.00+ is
+    # already applied) but still lists offset -0.1 per band; then the true offset is 0.
+    applied = items[0].properties.get("earthsearch:boa_offset_applied", False)
     for name, key in stac.BAND_ASSETS:
         arr = res[key]
         bands.append(arr[0] if arr is not None else np.zeros((n, n), np.uint16))
         asset = items[0].assets.get(key)
         rb = ((asset.extra_fields.get("raster:bands") or [{}])[0]) if asset else {}
         scales.append(rb.get("scale", 0.0001))
-        offsets.append(rb.get("offset", 0.0))
+        offsets.append(0.0 if applied else rb.get("offset", 0.0))
     _write(out / "bands.tif", np.stack(bands), crs, tr, 0,
            descriptions=[name for name, _ in stac.BAND_ASSETS], scales=scales, offsets=offsets)
     if res["scl"] is not None:
@@ -146,18 +161,61 @@ def build_imagery(tid: str, acq: str) -> dict:
     rgb = res["visual"]
     _write(out / "rgb.tif", rgb, crs, tr, 0, descriptions=["Red", "Green", "Blue"])
 
-    img = Image.fromarray(np.moveaxis(rgb, 0, -1))
-    if n > TEXTURE_MAX:
-        img = img.resize((TEXTURE_MAX, TEXTURE_MAX), Image.Resampling.LANCZOS)
-    img.save(out / "texture.jpg", quality=90)
-
     meta = {
-        "tile_id": tid, "acq": acq, "epsg": t.epsg, "bounds": [x0, y0, x1, y1], "size": t.size,
-        "pixel": PIXEL, "items": [i.id for i in items], "datetime": items[0].datetime.isoformat(),
+        "version": IMAGERY_VERSION, "tile_id": tid, "acq": acq, "epsg": t.epsg,
+        "bounds": [x0, y0, x1, y1], "size": t.size, "pixel": PIXEL,
+        "items": [i.id for i in items], "datetime": items[0].datetime.isoformat(),
         "bands": [name for name, _ in stac.BAND_ASSETS],
     }
+    make_texture(out)
     (out / "imagery.json").write_text(json.dumps(meta, indent=2))
     return meta
+
+
+def make_texture(d: Path) -> None:
+    """Colour texture from the B04/B03/B02 reflectance bands.
+
+    The same fixed curve is used for every tile and scene, so neighbouring tiles match.
+    It is brighter and more saturated than Sentinel-2's standard true-colour product,
+    which maps 0-0.3 reflectance linearly and looks dark and flat over terrain.
+    """
+    with rasterio.open(d / "bands.tif") as src:
+        idx = [src.descriptions.index(b) + 1 for b in ("B04", "B03", "B02")]
+        dn = src.read(idx).astype(np.float32)
+        scale = np.array([src.scales[i - 1] for i in idx], np.float32)[:, None, None]
+        offset = np.array([src.offsets[i - 1] for i in idx], np.float32)[:, None, None]
+    nodata = (dn == 0).all(0)
+    refl = np.clip(dn * scale + offset, 0, None)
+    refl = np.clip(refl - 0.01, 0, None)          # light haze removal
+    v = np.clip(refl / 0.28, 0, 1) ** (1 / 1.7)   # stretch + gamma lifts shadowed slopes
+    v = 0.5 + (v - 0.5) * 1.08                   # gentle contrast
+    lum = (0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2])[None]
+    v = lum + (v - lum) * 1.25                   # saturation
+    rgb = (np.clip(v, 0, 1) * 255 + 0.5).astype(np.uint8)
+    rgb[:, nodata] = 0
+    img = Image.fromarray(np.moveaxis(rgb, 0, -1))
+    if img.width > TEXTURE_MAX:
+        img = img.resize((TEXTURE_MAX, TEXTURE_MAX), Image.Resampling.LANCZOS)
+    img.save(d / "texture.jpg", quality=92)
+
+
+def upgrade_imagery(tid: str, acq: str) -> bool:
+    """Bring an older imagery build up to date from its local files. False if not possible."""
+    d = imagery_dir(tid, acq)
+    if not (d / "bands.tif").exists() or not (d / "rgb.tif").exists():
+        return False
+    old = d / "imagery.json" if (d / "imagery.json").exists() else d / "meta.json"
+    if not old.exists():
+        return False
+    meta = json.loads(old.read_text())
+    # Builds before IMAGERY_VERSION 2 stored Earth Search's misleading -0.1 offsets (see build_imagery).
+    with rasterio.open(d / "bands.tif", "r+") as dst:
+        dst.offsets = tuple(0.0 for _ in range(dst.count))
+    make_texture(d)
+    keep = ("tile_id", "acq", "epsg", "bounds", "size", "pixel", "items", "datetime", "bands")
+    meta = {"version": IMAGERY_VERSION, **{k: meta[k] for k in keep if k in meta}}
+    (d / "imagery.json").write_text(json.dumps(meta, indent=2))
+    return True
 
 
 # ---------- elevation ----------
@@ -165,11 +223,21 @@ def _pow2_at_least(v: float) -> int:
     return 2 ** max(0, math.ceil(math.log2(max(v, 1))))
 
 
-def _resample(src, src_tr, crs, dst_tr, size) -> np.ndarray:
+def _resample(src, src_tr, crs, dst_tr, size, resampling=Resampling.bilinear) -> np.ndarray:
     dst = np.zeros((size, size), np.float32)
     reproject(src, dst, src_transform=src_tr, src_crs=crs, dst_transform=dst_tr, dst_crs=crs,
-              resampling=Resampling.bilinear)
+              resampling=resampling)
     return dst
+
+
+def _normal_map(h: np.ndarray, spacing: float) -> np.ndarray:
+    """RGB normal map from heights with a 1-pixel border. R = east, G = north, B = up
+    (the OpenGL convention for a north-up terrain texture)."""
+    dzdx = (h[1:-1, 2:] - h[1:-1, :-2]) / (2 * spacing)
+    dzdn = (h[:-2, 1:-1] - h[2:, 1:-1]) / (2 * spacing)  # row 0 is north
+    n = np.stack([-dzdx, -dzdn, np.ones_like(dzdx)])
+    n /= np.linalg.norm(n, axis=0, keepdims=True)
+    return np.moveaxis(((n * 0.5 + 0.5) * 255 + 0.5).astype(np.uint8), 0, -1)
 
 
 def build_elevation(tid: str, source: str, res: float) -> dict:
@@ -187,10 +255,12 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
     step = t.size / segs
     game = 2 ** min(GAME_MAX_POW, max(6, math.ceil(math.log2(n))))
     gstep = t.size / game
+    m = min(n, NORMAL_MAX)
+    pnm = t.size / m
 
     # One fetch with a margin around the tile; every output is derived from it locally, so
     # neighbouring tiles compute identical values along their shared edges.
-    pad = math.ceil(step / pix) + 2
+    pad = math.ceil(max(step, pnm) / pix) + 2
     G = n + 2 * pad
     # Coarse grids from a fine source are averaged from a finer fetch instead of point-sampled.
     f = max(1, math.ceil(pix / max(info["native"], 5))) if pix > info["native"] else 1
@@ -218,7 +288,17 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
     Image.fromarray(norm).save(out / "heightmap16.png")
     norm.astype("<u2").tofile(out / "heightmap.r16")
 
+    # Normal map: per-pixel terrain shading at up to NORMAL_MAX px, finer than the 3D mesh.
+    nh = _resample(src, src_tr, crs, from_origin(x0 - pnm, y1 + pnm, pnm, pnm), m + 2,
+                   Resampling.average if pnm > pix * 1.01 else Resampling.bilinear)
+    nimg = Image.fromarray(_normal_map(nh, pnm))
+    nimg.save(out / "normalmap.jpg", quality=92)
+    if m > NORMAL_VIEW_MAX:
+        nimg = nimg.resize((NORMAL_VIEW_MAX, NORMAL_VIEW_MAX), Image.Resampling.LANCZOS)
+    nimg.save(out / "normalmap_view.jpg", quality=92)
+
     meta = {
+        "version": ELEVATION_VERSION, "normal_size": m,
         "tile_id": tid, "source": source, "label": info["label"], "datum": info["datum"],
         "res": res, "pixel": pix, "epsg": t.epsg, "bounds": [x0, y0, x1, y1], "size": t.size,
         "segments": segs, "step": step, "hmin": float(inner.min()), "hmax": float(inner.max()),
@@ -229,7 +309,7 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
 
 
 def build_tile(tid: str, acq: str, source: str, res: float) -> None:
-    if not imagery_built(tid, acq):
+    if not imagery_built(tid, acq) and not upgrade_imagery(tid, acq):
         build_imagery(tid, acq)
     if not elevation_built(tid, elev_key(source, res)):
         build_elevation(tid, source, res)

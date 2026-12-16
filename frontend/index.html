@@ -77,7 +77,13 @@
         <div id="viewer-ui">
           <button id="btn-3d-close">← Back to map</button>
           <label>Vertical exaggeration <input id="exag" type="range" min="1" max="4" step="0.1" value="1.5" /> <span id="exag-v">1.5×</span></label>
-          <label>Detail <input id="lod-bias" type="range" min="0.25" max="4" step="0.25" value="1" /> <span id="lod-bias-v">1×</span></label>
+          <label>Mesh detail (LOD) <input id="lod-bias" type="range" min="0.25" max="4" step="0.25" value="1" /> <span id="lod-bias-v">1×</span></label>
+          <label>Sun direction <input id="sun-az" type="range" min="0" max="360" step="5" value="225" /> <span id="sun-az-v">225°</span></label>
+          <label>Sun height <input id="sun-el" type="range" min="5" max="85" step="1" value="35" /> <span id="sun-el-v">35°</span></label>
+          <label>Relief shading <input id="shade" type="range" min="0" max="1" step="0.05" value="0.7" /> <span id="shade-v">0.7</span></label>
+          <label>Close-up detail <input id="detail" type="range" min="0" max="1" step="0.05" value="0.5" /> <span id="detail-v">0.5</span></label>
+          <label>Brightness <input id="brightness" type="range" min="0.5" max="2" step="0.05" value="1" /> <span id="brightness-v">1</span></label>
+          <label>Saturation <input id="saturation" type="range" min="0" max="2" step="0.05" value="1" /> <span id="saturation-v">1</span></label>
           <label><input id="lod-colors" type="checkbox" /> Colour by LOD</label>
           <label><input id="wireframe" type="checkbox" /> Wireframe</label>
           <div id="viewer-stats"></div>

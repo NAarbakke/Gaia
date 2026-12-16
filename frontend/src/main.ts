@@ -322,6 +322,8 @@ $('btn-3d').onclick = () => guard(async () => {
   viewer ??= new TerrainViewer($('viewer'), $('viewer-stats'));
   viewer.exaggeration = Number($<HTMLInputElement>('exag').value);
   viewer.lodBias = Number($<HTMLInputElement>('lod-bias').value);
+  sun();
+  for (const k of ['shade', 'detail', 'brightness', 'saturation'] as const) viewer.uniforms[k].value = Number($<HTMLInputElement>(k).value);
   await viewer.load(acq.key, elevKey(), builtSelection(), (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
 });
 $('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
@@ -335,6 +337,21 @@ $<HTMLInputElement>('lod-bias').oninput = (e) => {
   if (viewer) viewer.lodBias = v;
   $('lod-bias-v').textContent = `${v}×`;
 };
+const sun = () => viewer?.setSun(Number($<HTMLInputElement>('sun-az').value), Number($<HTMLInputElement>('sun-el').value));
+for (const [id, unit, apply] of [
+  ['sun-az', '°', sun],
+  ['sun-el', '°', sun],
+  ['shade', '', (v: number) => viewer && (viewer.uniforms.shade.value = v)],
+  ['detail', '', (v: number) => viewer && (viewer.uniforms.detail.value = v)],
+  ['brightness', '', (v: number) => viewer && (viewer.uniforms.brightness.value = v)],
+  ['saturation', '', (v: number) => viewer && (viewer.uniforms.saturation.value = v)],
+] as [string, string, (v: number) => void][]) {
+  $<HTMLInputElement>(id).oninput = (e) => {
+    const v = Number((e.target as HTMLInputElement).value);
+    apply(v);
+    $(`${id}-v`).textContent = `${v}${unit}`;
+  };
+}
 $<HTMLInputElement>('lod-colors').onchange = (e) => { if (viewer) viewer.lodColors = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('wireframe').onchange = (e) => { if (viewer) viewer.wireframe = (e.target as HTMLInputElement).checked; };
 

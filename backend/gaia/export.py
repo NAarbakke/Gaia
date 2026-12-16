@@ -33,7 +33,8 @@ Game engines
   heightmap16.png / heightmap.r16   {hs}x{hs} 16-bit heightmap (raw = little-endian).
                 0 = {hmin:.1f} m, 65535 = {hmax:.1f} m. Terrain size {size} m x {size} m.
                 Unity: import heightmap.r16 (Windows byte order), size {size} x {height_range:.1f} x {size}.
-  texture.jpg   Matching colour texture (north up).
+  texture.jpg   Matching colour texture (north up, colour-enhanced).
+  normalmap.jpg Terrain normal map (R = east, G = north, B = up; OpenGL convention).
   imagery.json, elevation.json   Metadata as JSON.
 
 {credits}
@@ -69,7 +70,7 @@ carry their own coordinate system.
 
 
 IMAGERY_FILES = ("bands.tif", "scl.tif", "rgb.tif", "texture.jpg", "imagery.json")
-ELEVATION_FILES = ("dem.tif", "heightmap16.png", "heightmap.r16", "elevation.json")
+ELEVATION_FILES = ("dem.tif", "heightmap16.png", "heightmap.r16", "normalmap.jpg", "elevation.json")
 
 
 def _credits(source: str) -> str:
