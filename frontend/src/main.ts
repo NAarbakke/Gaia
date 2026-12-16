@@ -319,12 +319,15 @@ $('btn-qgis').onclick = () => guard(async () => {
 $('btn-3d').onclick = () => guard(async () => {
   if (!acq) return;
   $('viewer').hidden = false;
+  $('viewer-problems').textContent = '';
   viewer ??= new TerrainViewer($('viewer'), $('viewer-stats'));
   viewer.exaggeration = Number($<HTMLInputElement>('exag').value);
   viewer.lodBias = Number($<HTMLInputElement>('lod-bias').value);
   sun();
   for (const k of ['shade', 'detail', 'brightness', 'saturation'] as const) viewer.uniforms[k].value = Number($<HTMLInputElement>(k).value);
-  await viewer.load(acq.key, elevKey(), builtSelection(), (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
+  const problems = await viewer.load(acq.key, elevKey(), builtSelection(),
+    (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
+  $('viewer-problems').textContent = problems.join('\n');
 });
 $('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
 $<HTMLInputElement>('exag').oninput = (e) => {

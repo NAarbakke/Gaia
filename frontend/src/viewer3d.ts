@@ -23,6 +23,13 @@ const chunksPerEdge = (segments: number) => Math.min(8, Math.max(4, segments / 2
 const LOD_TINTS = [0xffffff, 0xff9d9d, 0xffd27a, 0xb5f58c, 0x8cdcf5, 0xb29cff, 0xff8cf0];
 const SKY = 0xb9d3ea;
 
+/** 1x1 "straight up" normal map, used when a tile has none (flat relief shading). */
+function flatNormalMap(): THREE.Texture {
+  const t = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+
 class Chunk {
   readonly meshes: (THREE.Mesh | undefined)[] = [];
   readonly box = new THREE.Box3();
@@ -196,10 +203,19 @@ export class TerrainViewer {
     this.camera.updateProjectionMatrix();
   }
 
-  async load(acq: string, elevKey: string, tileIds: string[], onProgress: (done: number, total: number) => void) {
+  /** Loads tiles; returns problems (tiles skipped, missing normal maps) for the caller to show. */
+  async load(acq: string, elevKey: string, tileIds: string[],
+             onProgress: (done: number, total: number) => void): Promise<string[]> {
     this.clear();
-    const metas: TileMeta[] = await Promise.all(
-      tileIds.map((id) => fetch(`/files/${id}/elev/${elevKey}/elevation.json`).then((r) => r.json())));
+    const problems: string[] = [];
+    const fetched = await Promise.all(tileIds.map(async (id) => {
+      const r = await fetch(`/files/${id}/elev/${elevKey}/elevation.json`);
+      if (r.ok) return (await r.json()) as TileMeta;
+      problems.push(`${id}: no ${elevKey} elevation (build it first)`);
+      return null;
+    }));
+    const metas = fetched.filter((m): m is TileMeta => m !== null);
+    if (!metas.length) throw new Error(`Nothing to show. ${problems.join('; ')}`);
     // Shared local origin (centre of all tiles) keeps float32 vertex coordinates precise.
     const xs = metas.flatMap((m) => [m.bounds[0], m.bounds[2]]), ys = metas.flatMap((m) => [m.bounds[1], m.bounds[3]]);
     const origin: [number, number] = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
@@ -210,11 +226,20 @@ export class TerrainViewer {
     let done = 0;
     await Promise.all(metas.map(async (m) => {
       const elev = `/files/${m.tile_id}/elev/${elevKey}`;
-      const [buf, tex, nrm] = await Promise.all([
-        fetch(`${elev}/heightmap.f32`).then((r) => r.arrayBuffer()),
-        loader.loadAsync(`/files/${m.tile_id}/${acq}/texture.jpg`),
-        loader.loadAsync(`${elev}/normalmap_view.jpg`),
-      ]);
+      let buf: ArrayBuffer, tex: THREE.Texture, nrm: THREE.Texture;
+      try {
+        [buf, tex] = await Promise.all([
+          fetch(`${elev}/heightmap.f32`).then((r) => { if (!r.ok) throw new Error('heightmap'); return r.arrayBuffer(); }),
+          loader.loadAsync(`/files/${m.tile_id}/${acq}/texture.jpg`),
+        ]);
+      } catch {
+        problems.push(`${m.tile_id}: missing files, skipped (rebuild it)`);
+        return;
+      }
+      nrm = await loader.loadAsync(`${elev}/normalmap_view.jpg`).catch(() => {
+        problems.push(`${m.tile_id}: no normal map, flat shading (click Build to add it)`);
+        return flatNormalMap();
+      });
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = maxAniso;
       nrm.colorSpace = THREE.NoColorSpace; // data, not colour
@@ -234,6 +259,7 @@ export class TerrainViewer {
     this.controls.update();
     this.resize();
     this.start();
+    return problems;
   }
 
   private updateLod() {

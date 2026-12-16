@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+import rasterio.errors
 from PIL import Image
 from rasterio.crs import CRS
 from rasterio.enums import Resampling
@@ -32,7 +33,7 @@ GAME_MAX_POW = 13    # game-engine heightmap: up to 2^13 + 1 = 8193 px per edge
 NORMAL_MAX = 4096    # normal map for downloads (px per edge)
 NORMAL_VIEW_MAX = 2048  # normal map loaded by the browser viewer
 # Bump when an output format changes; older builds are then upgraded on the next Build.
-IMAGERY_VERSION = 2  # 2: colour-enhanced texture made from the reflectance bands
+IMAGERY_VERSION = 3  # 2: colour-enhanced texture from reflectance bands; 3: highlight roll-off for snow
 ELEVATION_VERSION = 2  # 2: normal maps
 
 
@@ -176,8 +177,8 @@ def make_texture(d: Path) -> None:
     """Colour texture from the B04/B03/B02 reflectance bands.
 
     The same fixed curve is used for every tile and scene, so neighbouring tiles match.
-    It is brighter and more saturated than Sentinel-2's standard true-colour product,
-    which maps 0-0.3 reflectance linearly and looks dark and flat over terrain.
+    It is brighter than Sentinel-2's standard true-colour product, which maps 0-0.3
+    reflectance linearly (dark terrain, clipped snow), and keeps detail in snow and cloud.
     """
     with rasterio.open(d / "bands.tif") as src:
         idx = [src.descriptions.index(b) + 1 for b in ("B04", "B03", "B02")]
@@ -187,10 +188,13 @@ def make_texture(d: Path) -> None:
     nodata = (dn == 0).all(0)
     refl = np.clip(dn * scale + offset, 0, None)
     refl = np.clip(refl - 0.01, 0, None)          # light haze removal
-    v = np.clip(refl / 0.28, 0, 1) ** (1 / 1.7)   # stretch + gamma lifts shadowed slopes
-    v = 0.5 + (v - 0.5) * 1.08                   # gentle contrast
+    # Extended Reinhard tone curve: dark and mid tones are lifted, bright surfaces (snow,
+    # cloud, at 0.5-0.9 reflectance) roll off smoothly instead of clipping to flat white.
+    x = refl / 0.25
+    v = x * (1 + x / 16) / (1 + x)                # white point at reflectance 1.0
+    v = np.clip(v, 0, 1) ** (1 / 1.5)
     lum = (0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2])[None]
-    v = lum + (v - lum) * 1.25                   # saturation
+    v = lum + (v - lum) * (1 + 0.25 * (1 - lum))  # more saturation in darker areas, less on snow
     rgb = (np.clip(v, 0, 1) * 255 + 0.5).astype(np.uint8)
     rgb[:, nodata] = 0
     img = Image.fromarray(np.moveaxis(rgb, 0, -1))
@@ -238,6 +242,46 @@ def _normal_map(h: np.ndarray, spacing: float) -> np.ndarray:
     n = np.stack([-dzdx, -dzdn, np.ones_like(dzdx)])
     n /= np.linalg.norm(n, axis=0, keepdims=True)
     return np.moveaxis(((n * 0.5 + 0.5) * 255 + 0.5).astype(np.uint8), 0, -1)
+
+
+def _write_normal_maps(out: Path, src, src_tr, crs, x0: float, y1: float, size: float, n: int) -> int:
+    """Normal maps (download: up to NORMAL_MAX px; viewer: up to NORMAL_VIEW_MAX px) from a
+    height grid that extends beyond the tile. Returns the download size in px."""
+    m = min(n, NORMAL_MAX)
+    pnm = size / m
+    nh = _resample(src, src_tr, crs, from_origin(x0 - pnm, y1 + pnm, pnm, pnm), m + 2,
+                   Resampling.average if pnm > src_tr.a * 1.01 else Resampling.bilinear)
+    img = Image.fromarray(_normal_map(nh, pnm))
+    img.save(out / "normalmap.jpg", quality=92)
+    if m > NORMAL_VIEW_MAX:
+        img = img.resize((NORMAL_VIEW_MAX, NORMAL_VIEW_MAX), Image.Resampling.LANCZOS)
+    img.save(out / "normalmap_view.jpg", quality=92)
+    return m
+
+
+def upgrade_elevation(tid: str, key: str) -> bool:
+    """Add normal maps to an older elevation build from its local dem.tif (no download).
+    The tile edge is extended by copying edge pixels, so shading right at tile seams is
+    marginally less exact than in a fresh build."""
+    d = elev_dir(tid, key)
+    if not (d / "dem.tif").exists() or not (d / "elevation.json").exists():
+        return False
+    meta = json.loads((d / "elevation.json").read_text())
+    try:
+        with rasterio.open(d / "dem.tif") as ds:
+            dem, tr, crs, n = ds.read(1), ds.transform, ds.crs, ds.width
+    except rasterio.errors.RasterioIOError:
+        return False  # damaged file (e.g. written while the disk was full): rebuild instead
+    t = Tile.parse(tid)
+    x0, _, _, y1 = t.bounds
+    pix = tr.a
+    pad = math.ceil((t.size / min(n, NORMAL_MAX)) / pix) + 2
+    src = np.pad(dem, pad, mode="edge")
+    src_tr = from_origin(tr.c - pad * pix, tr.f + pad * pix, pix, pix)
+    meta["normal_size"] = _write_normal_maps(d, src, src_tr, crs, x0, y1, t.size, n)
+    meta["version"] = ELEVATION_VERSION
+    (d / "elevation.json").write_text(json.dumps(meta, indent=2))
+    return True
 
 
 def build_elevation(tid: str, source: str, res: float) -> dict:
@@ -288,17 +332,10 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
     Image.fromarray(norm).save(out / "heightmap16.png")
     norm.astype("<u2").tofile(out / "heightmap.r16")
 
-    # Normal map: per-pixel terrain shading at up to NORMAL_MAX px, finer than the 3D mesh.
-    nh = _resample(src, src_tr, crs, from_origin(x0 - pnm, y1 + pnm, pnm, pnm), m + 2,
-                   Resampling.average if pnm > pix * 1.01 else Resampling.bilinear)
-    nimg = Image.fromarray(_normal_map(nh, pnm))
-    nimg.save(out / "normalmap.jpg", quality=92)
-    if m > NORMAL_VIEW_MAX:
-        nimg = nimg.resize((NORMAL_VIEW_MAX, NORMAL_VIEW_MAX), Image.Resampling.LANCZOS)
-    nimg.save(out / "normalmap_view.jpg", quality=92)
+    _write_normal_maps(out, src, src_tr, crs, x0, y1, t.size, n)
 
     meta = {
-        "version": ELEVATION_VERSION, "normal_size": m,
+        "version": ELEVATION_VERSION, "normal_size": min(n, NORMAL_MAX),
         "tile_id": tid, "source": source, "label": info["label"], "datum": info["datum"],
         "res": res, "pixel": pix, "epsg": t.epsg, "bounds": [x0, y0, x1, y1], "size": t.size,
         "segments": segs, "step": step, "hmin": float(inner.min()), "hmax": float(inner.max()),
@@ -311,5 +348,6 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
 def build_tile(tid: str, acq: str, source: str, res: float) -> None:
     if not imagery_built(tid, acq) and not upgrade_imagery(tid, acq):
         build_imagery(tid, acq)
-    if not elevation_built(tid, elev_key(source, res)):
+    key = elev_key(source, res)
+    if not elevation_built(tid, key) and not upgrade_elevation(tid, key):
         build_elevation(tid, source, res)
