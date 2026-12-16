@@ -1,0 +1,15 @@
+[project]
+name = "gaia-backend"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.168.1",
+    "httpx>=0.29.0",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+    "pyproj>=3.8.0",
+    "pystac-client>=0.9.1",
+    "rasterio>=1.5.2",
+    "shapely>=2.2.0",
+    "uvicorn[standard]>=0.58.0",
+]

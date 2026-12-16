@@ -1,0 +1,226 @@
+"""Download bundles: a single tile, or several tiles stitched into one QGIS-ready set."""
+from __future__ import annotations
+
+import hashlib
+import json
+import zipfile
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+import rasterio
+from pyproj import CRS as PyCRS
+from rasterio.crs import CRS
+from rasterio.enums import Resampling
+from rasterio.transform import from_origin
+from rasterio.windows import Window
+
+from .build import is_built, tile_dir
+from .config import EXPORTS, GDAL_ENV, PIXEL
+from .grid import Tile
+
+TILE_README = """Gaia tile {tid} - acquisition {acq}
+CRS: EPSG:{epsg} (UTM), 10 m pixels. Bounds (m): {bounds}
+
+GIS (QGIS, ArcGIS ...)
+  bands.tif     Sentinel-2 L2A, 12 bands (B01..B12, no B10), uint16 digital numbers.
+                Reflectance = DN * scale + offset (stored per band in the file).
+  scl.tif       Sentinel-2 scene classification (clouds, water, snow ...).
+  rgb.tif       True colour (8-bit).
+  dem.tif       Copernicus DEM GLO-30 elevation in metres (EGM2008), resampled to 10 m.
+
+Game engines
+  heightmap16.png / heightmap.r16   {hs}x{hs} 16-bit heightmap (raw = little-endian).
+                0 = {hmin:.1f} m, 65535 = {hmax:.1f} m. Terrain size {size} m x {size} m.
+                Unity: import heightmap.r16 (Windows byte order), size {size} x {height_range:.1f} x {size}.
+  texture.jpg   Matching colour texture (north up).
+  meta.json     All of the above as JSON.
+
+Contains modified Copernicus Sentinel data and Copernicus DEM data (ESA / Copernicus programme).
+"""
+
+QGIS_README = """Gaia stitched export - acquisition {acq}, {n} tiles, EPSG:{epsg}
+
+Open gaia.qgs in QGIS (3.28 or newer). It loads:
+  Imagery (true colour)      rgb.tif
+  Elevation (DEM)            dem.tif   (metres, EGM2008)
+  Hillshade                  dem.tif   (styled as a hillshade)
+  Sentinel-2 bands           bands.tif (12 bands, hidden by default)
+  Scene classification       scl.tif   (hidden by default)
+
+3D view in QGIS
+  1. View > 3D Map Views > New 3D Map View.
+  2. In the 3D window click the wrench icon (Configure).
+  3. Terrain: Type = "DEM (Raster Layer)", Elevation = "Elevation (DEM)".
+     Vertical scale 1.0 is true scale; 1.5-2 makes relief easier to read.
+     Raise "Tile resolution" (e.g. 64 -> 128) for sharper terrain.
+  4. OK. The visible 2D layers (Imagery) are draped on the terrain.
+     Navigate: drag to pan, right-drag or Ctrl+drag to tilt/rotate, wheel to zoom.
+
+Elevation profiles in QGIS: View > Elevation Profile, then draw a line; the DEM
+layer is already marked as an elevation source.
+
+If gaia.qgs ever fails to load, drag the .tif files into QGIS directly; they
+carry their own coordinate system.
+
+Contains modified Copernicus Sentinel data and Copernicus DEM data (ESA / Copernicus programme).
+"""
+
+
+def export_tile(tid: str, acq: str) -> Path:
+    d = tile_dir(tid, acq)
+    meta = json.loads((d / "meta.json").read_text())
+    zpath = EXPORTS / f"gaia_{tid}_{acq}.zip"
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(d.iterdir()):
+            if f.suffix != ".f32":
+                z.write(f, f.name)
+        z.writestr("README.txt", TILE_README.format(
+            tid=tid, acq=acq, epsg=meta["epsg"], bounds=meta["bounds"], hs=meta["heightmap_size"],
+            hmin=meta["hmin"], hmax=meta["hmax"], size=meta["size"], height_range=meta["hmax"] - meta["hmin"]))
+    return zpath
+
+
+def _stitch(name: str, tiles: list[Tile], acq: str, outdir: Path, X0: float, Y1: float, W: int, H: int) -> Path | None:
+    first = tile_dir(tiles[0].id, acq) / name
+    if not first.exists():
+        return None
+    with rasterio.open(first) as src:
+        profile = src.profile.copy()
+        desc, scales, offsets = src.descriptions, src.scales, src.offsets
+    profile.update(width=W, height=H, transform=from_origin(X0, Y1, PIXEL, PIXEL),
+                   tiled=True, blockxsize=512, blockysize=512, BIGTIFF="IF_SAFER")
+    out = outdir / name
+    with rasterio.Env(**GDAL_ENV), rasterio.open(out, "w", **profile) as dst:
+        dst.descriptions, dst.scales, dst.offsets = desc, scales, offsets
+        # Row by row so partially-written compressed blocks stay in GDAL's cache.
+        for t in sorted(tiles, key=lambda t: (-t.iy, t.ix)):
+            x0, _, _, y1 = t.bounds
+            with rasterio.open(tile_dir(t.id, acq) / name) as src:
+                dst.write(src.read(), window=Window(round((x0 - X0) / PIXEL), round((Y1 - y1) / PIXEL), src.width, src.height))
+        factors = [f for f in (2, 4, 8, 16, 32, 64) if min(W, H) // f >= 256]
+        if factors:
+            dst.build_overviews(factors, Resampling.nearest if name == "scl.tif" else Resampling.average)
+    return out
+
+
+def _srs(crs: CRS) -> str:
+    return (f"<spatialrefsys><wkt>{escape(crs.to_wkt())}</wkt><proj4>{escape(crs.to_proj4())}</proj4>"
+            f"<authid>EPSG:{crs.to_epsg()}</authid><description>{escape(PyCRS.from_epsg(crs.to_epsg()).name)}</description></spatialrefsys>")
+
+
+def _contrast(tag: str, lo: float, hi: float, algo: str = "StretchToMinimumMaximum") -> str:
+    return f"<{tag}><minValue>{lo}</minValue><maxValue>{hi}</maxValue><algorithm>{algo}</algorithm></{tag}>"
+
+
+def _layer(lid, name, src, srs, extent, renderer, extra="") -> str:
+    xmin, ymin, xmax, ymax = extent
+    return f"""
+    <maplayer type="raster" autoRefreshMode="Disabled" styleCategories="AllStyleCategories" hasScaleBasedVisibilityFlag="0" maxScale="0" minScale="1e+08">
+      <extent><xmin>{xmin}</xmin><ymin>{ymin}</ymin><xmax>{xmax}</xmax><ymax>{ymax}</ymax></extent>
+      <id>{lid}</id>
+      <datasource>./{src}</datasource>
+      <layername>{escape(name)}</layername>
+      <srs>{srs}</srs>
+      <provider>gdal</provider>
+      {extra}
+      <pipe>
+        {renderer}
+        <brightnesscontrast brightness="0" contrast="0" gamma="1"/>
+        <huesaturation saturation="0" grayscaleMode="0" colorizeOn="0" colorizeStrength="100" colorizeRed="255" colorizeGreen="128" colorizeBlue="128" invertColors="0"/>
+        <rasterresampler maxOversampling="2" zoomedInResampler="bilinear" zoomedOutResampler="bilinear"/>
+      </pipe>
+      <blendMode>0</blendMode>
+    </maplayer>"""
+
+
+def _qgis_project(outdir: Path, epsg: int, extent, hmin: float, hmax: float, has: dict) -> None:
+    crs = CRS.from_epsg(epsg)
+    srs = _srs(crs)
+    layers = []  # (id, name, file, visible, renderer, extra)
+    layers.append(("imagery", "Imagery (true colour)", "rgb.tif", True,
+                   '<rasterrenderer type="multibandcolor" redBand="1" greenBand="2" blueBand="3" opacity="1" alphaBand="-1" nodataColor="">'
+                   "<rasterTransparency/>" + _contrast("redContrastEnhancement", 0, 255, "NoEnhancement")
+                   + _contrast("greenContrastEnhancement", 0, 255, "NoEnhancement")
+                   + _contrast("blueContrastEnhancement", 0, 255, "NoEnhancement") + "</rasterrenderer>", ""))
+    layers.append(("hillshade", "Hillshade", "dem.tif", False,
+                   '<rasterrenderer type="hillshade" band="1" opacity="0.5" alphaBand="-1" angle="45" azimuth="315" zFactor="1" multidirection="1" nodataColor=""><rasterTransparency/></rasterrenderer>', ""))
+    layers.append(("dem", "Elevation (DEM)", "dem.tif", False,
+                   '<rasterrenderer type="singlebandgray" grayBand="1" gradient="BlackToWhite" opacity="1" alphaBand="-1" nodataColor=""><rasterTransparency/>'
+                   + _contrast("contrastEnhancement", hmin, hmax) + "</rasterrenderer>",
+                   '<elevation enabled="1" band="1" zscale="1" zoffset="0" symbology="Line"/>'))
+    if has.get("bands"):
+        layers.append(("bands", "Sentinel-2 bands (B01-B12)", "bands.tif", False,
+                       '<rasterrenderer type="multibandcolor" redBand="8" greenBand="4" blueBand="3" opacity="1" alphaBand="-1" nodataColor=""><rasterTransparency/>'
+                       + _contrast("redContrastEnhancement", 0, 5000) + _contrast("greenContrastEnhancement", 0, 2500)
+                       + _contrast("blueContrastEnhancement", 0, 2500) + "</rasterrenderer>", ""))
+    if has.get("scl"):
+        layers.append(("scl", "Scene classification (SCL)", "scl.tif", False,
+                       '<rasterrenderer type="singlebandgray" grayBand="1" gradient="BlackToWhite" opacity="1" alphaBand="-1" nodataColor=""><rasterTransparency/>'
+                       + _contrast("contrastEnhancement", 0, 11) + "</rasterrenderer>", ""))
+
+    xmin, ymin, xmax, ymax = extent
+    tree = "\n".join(
+        f'    <layer-tree-layer id="{lid}" name="{escape(name)}" source="./{src}" providerKey="gdal" checked="{"Qt::Checked" if vis else "Qt::Unchecked"}" expanded="0"><customproperties/></layer-tree-layer>'
+        for lid, name, src, vis, _, _ in layers)
+    maplayers = "".join(_layer(lid, name, src, srs, extent, rend, extra) for lid, name, src, _, rend, extra in layers)
+    order = "".join(f'<item>{lid}</item>' for lid, *_ in layers)
+    xml = f"""<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
+<qgis projectname="Gaia" version="3.34.0-Prizren">
+  <homePath path=""/>
+  <title>Gaia</title>
+  <projectCrs>{srs}</projectCrs>
+  <layer-tree-group>
+    <customproperties/>
+{tree}
+    <custom-order enabled="0">{order}</custom-order>
+  </layer-tree-group>
+  <mapcanvas name="theMapCanvas" annotationsVisible="1">
+    <units>meters</units>
+    <extent><xmin>{xmin}</xmin><ymin>{ymin}</ymin><xmax>{xmax}</xmax><ymax>{ymax}</ymax></extent>
+    <rotation>0</rotation>
+    <destinationsrs>{srs}</destinationsrs>
+  </mapcanvas>
+  <projectlayers>{maplayers}
+  </projectlayers>
+  <properties>
+    <Paths><Absolute type="bool">false</Absolute></Paths>
+  </properties>
+</qgis>
+"""
+    (outdir / "gaia.qgs").write_text(xml, encoding="utf-8")
+
+
+def export_stitched(acq: str, tile_ids: list[str]) -> Path:
+    tiles = [Tile.parse(t) for t in sorted(set(tile_ids)) if is_built(t, acq)]
+    if not tiles:
+        raise ValueError("None of the selected tiles are built for this acquisition")
+    if len({(t.epsg, t.size) for t in tiles}) > 1:
+        raise ValueError("Tiles come from different grids (zone or tile size); export them separately")
+
+    bounds = [t.bounds for t in tiles]
+    X0, Y0 = min(b[0] for b in bounds), min(b[1] for b in bounds)
+    X1, Y1 = max(b[2] for b in bounds), max(b[3] for b in bounds)
+    W, H = round((X1 - X0) / PIXEL), round((Y1 - Y0) / PIXEL)
+
+    digest = hashlib.sha1(",".join(t.id for t in tiles).encode()).hexdigest()[:8]
+    name = f"gaia_{acq}_{len(tiles)}tiles_{digest}"
+    outdir = EXPORTS / name
+    zpath = EXPORTS / f"{name}.zip"
+    if zpath.exists():
+        return zpath
+    outdir.mkdir(exist_ok=True)
+
+    has = {}
+    for f in ("rgb.tif", "dem.tif", "bands.tif", "scl.tif"):
+        has[f[:-4]] = _stitch(f, tiles, acq, outdir, X0, Y1, W, H) is not None
+
+    metas = [json.loads((tile_dir(t.id, acq) / "meta.json").read_text()) for t in tiles]
+    hmin, hmax = min(m["hmin"] for m in metas), max(m["hmax"] for m in metas)
+    _qgis_project(outdir, tiles[0].epsg, (X0, Y0, X1, Y1), hmin, hmax, has)
+    (outdir / "README.txt").write_text(QGIS_README.format(acq=acq, n=len(tiles), epsg=tiles[0].epsg))
+    (outdir / "tiles.json").write_text(json.dumps({"acq": acq, "tiles": [t.id for t in tiles]}, indent=2))
+
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(outdir.iterdir()):
+            z.write(f, f"{name}/{f.name}")
+    return zpath

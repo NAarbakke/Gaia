@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Generated geodata (tiles, DEM cache, exports) - large and reproducible
+backend/data/
+
+.DS_Store
