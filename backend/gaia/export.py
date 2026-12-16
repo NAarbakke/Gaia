@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 import json
 import zipfile
 from pathlib import Path
@@ -14,35 +15,36 @@ from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from rasterio.windows import Window
 
-from .build import is_built, tile_dir
-from .config import EXPORTS, GDAL_ENV, PIXEL
+from .build import elev_dir, imagery_dir, is_built
+from .config import EXPORTS, GDAL_ENV
 from .grid import Tile
 
-TILE_README = """Gaia tile {tid} - acquisition {acq}
-CRS: EPSG:{epsg} (UTM), 10 m pixels. Bounds (m): {bounds}
+TILE_README = """Gaia tile {tid} - acquisition {acq} - elevation {elabel} at {pix:.3g} m
+CRS: EPSG:{epsg} (UTM). Imagery 10 m pixels. Bounds (m): {bounds}
 
 GIS (QGIS, ArcGIS ...)
   bands.tif     Sentinel-2 L2A, 12 bands (B01..B12, no B10), uint16 digital numbers.
                 Reflectance = DN * scale + offset (stored per band in the file).
   scl.tif       Sentinel-2 scene classification (clouds, water, snow ...).
   rgb.tif       True colour (8-bit).
-  dem.tif       Copernicus DEM GLO-30 elevation in metres (EGM2008), resampled to 10 m.
+  dem.tif       Elevation in metres ({datum}), {pix:.3g} m pixels. Source: {elabel}.
 
 Game engines
   heightmap16.png / heightmap.r16   {hs}x{hs} 16-bit heightmap (raw = little-endian).
                 0 = {hmin:.1f} m, 65535 = {hmax:.1f} m. Terrain size {size} m x {size} m.
                 Unity: import heightmap.r16 (Windows byte order), size {size} x {height_range:.1f} x {size}.
   texture.jpg   Matching colour texture (north up).
-  meta.json     All of the above as JSON.
+  imagery.json, elevation.json   Metadata as JSON.
 
-Contains modified Copernicus Sentinel data and Copernicus DEM data (ESA / Copernicus programme).
+{credits}
 """
 
 QGIS_README = """Gaia stitched export - acquisition {acq}, {n} tiles, EPSG:{epsg}
+Elevation: {elabel}, {pix:.3g} m pixels, heights in metres ({datum}).
 
 Open gaia.qgs in QGIS (3.28 or newer). It loads:
   Imagery (true colour)      rgb.tif
-  Elevation (DEM)            dem.tif   (metres, EGM2008)
+  Elevation (DEM)            dem.tif
   Hillshade                  dem.tif   (styled as a hillshade)
   Sentinel-2 bands           bands.tif (12 bands, hidden by default)
   Scene classification       scl.tif   (hidden by default)
@@ -62,32 +64,49 @@ layer is already marked as an elevation source.
 If gaia.qgs ever fails to load, drag the .tif files into QGIS directly; they
 carry their own coordinate system.
 
-Contains modified Copernicus Sentinel data and Copernicus DEM data (ESA / Copernicus programme).
+{credits}
 """
 
 
-def export_tile(tid: str, acq: str) -> Path:
-    d = tile_dir(tid, acq)
-    meta = json.loads((d / "meta.json").read_text())
-    zpath = EXPORTS / f"gaia_{tid}_{acq}.zip"
+IMAGERY_FILES = ("bands.tif", "scl.tif", "rgb.tif", "texture.jpg", "imagery.json")
+ELEVATION_FILES = ("dem.tif", "heightmap16.png", "heightmap.r16", "elevation.json")
+
+
+def _credits(source: str) -> str:
+    c = "Contains modified Copernicus Sentinel data (ESA / Copernicus programme)."
+    if source.startswith("kartverket"):
+        return c + "\nElevation: (c) Kartverket, CC BY 4.0."
+    return c + "\nContains modified Copernicus DEM data (ESA / Copernicus programme)."
+
+
+def export_tile(tid: str, acq: str, key: str) -> Path:
+    em = json.loads((elev_dir(tid, key) / "elevation.json").read_text())
+    zpath = EXPORTS / f"gaia_{tid}_{acq}_{key}.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(d.iterdir()):
-            if f.suffix != ".f32":
-                z.write(f, f.name)
+        # Name the files: tiles built before imagery and elevation were split also hold an old DEM.
+        for name in IMAGERY_FILES:
+            f = imagery_dir(tid, acq) / name
+            if f.exists():
+                z.write(f, name)
+        for name in ELEVATION_FILES:
+            z.write(elev_dir(tid, key) / name, name)
         z.writestr("README.txt", TILE_README.format(
-            tid=tid, acq=acq, epsg=meta["epsg"], bounds=meta["bounds"], hs=meta["heightmap_size"],
-            hmin=meta["hmin"], hmax=meta["hmax"], size=meta["size"], height_range=meta["hmax"] - meta["hmin"]))
+            tid=tid, acq=acq, epsg=em["epsg"], bounds=em["bounds"], hs=em["game_size"],
+            hmin=em["game_min"], hmax=em["game_max"], size=em["size"], height_range=em["game_max"] - em["game_min"],
+            elabel=em["label"], pix=em["pixel"], datum=em["datum"], credits=_credits(em["source"])))
     return zpath
 
 
-def _stitch(name: str, tiles: list[Tile], acq: str, outdir: Path, X0: float, Y1: float, W: int, H: int) -> Path | None:
-    first = tile_dir(tiles[0].id, acq) / name
+def _stitch(name: str, tiles: list[Tile], folder, outdir: Path, X0: float, Y1: float, X1: float, Y0: float) -> Path | None:
+    first = folder(tiles[0].id) / name
     if not first.exists():
         return None
     with rasterio.open(first) as src:
         profile = src.profile.copy()
         desc, scales, offsets = src.descriptions, src.scales, src.offsets
-    profile.update(width=W, height=H, transform=from_origin(X0, Y1, PIXEL, PIXEL),
+        pix = src.transform.a
+    W, H = round((X1 - X0) / pix), round((Y1 - Y0) / pix)
+    profile.update(width=W, height=H, transform=from_origin(X0, Y1, pix, pix),
                    tiled=True, blockxsize=512, blockysize=512, BIGTIFF="IF_SAFER")
     out = outdir / name
     with rasterio.Env(**GDAL_ENV), rasterio.open(out, "w", **profile) as dst:
@@ -95,8 +114,8 @@ def _stitch(name: str, tiles: list[Tile], acq: str, outdir: Path, X0: float, Y1:
         # Row by row so partially-written compressed blocks stay in GDAL's cache.
         for t in sorted(tiles, key=lambda t: (-t.iy, t.ix)):
             x0, _, _, y1 = t.bounds
-            with rasterio.open(tile_dir(t.id, acq) / name) as src:
-                dst.write(src.read(), window=Window(round((x0 - X0) / PIXEL), round((Y1 - y1) / PIXEL), src.width, src.height))
+            with rasterio.open(folder(t.id) / name) as src:
+                dst.write(src.read(), window=Window(round((x0 - X0) / pix), round((Y1 - y1) / pix), src.width, src.height))
         factors = [f for f in (2, 4, 8, 16, 32, 64) if min(W, H) // f >= 256]
         if factors:
             dst.build_overviews(factors, Resampling.nearest if name == "scl.tif" else Resampling.average)
@@ -190,8 +209,8 @@ def _qgis_project(outdir: Path, epsg: int, extent, hmin: float, hmax: float, has
     (outdir / "gaia.qgs").write_text(xml, encoding="utf-8")
 
 
-def export_stitched(acq: str, tile_ids: list[str]) -> Path:
-    tiles = [Tile.parse(t) for t in sorted(set(tile_ids)) if is_built(t, acq)]
+def export_stitched(acq: str, key: str, tile_ids: list[str]) -> Path:
+    tiles = [Tile.parse(t) for t in sorted(set(tile_ids)) if is_built(t, acq, key)]
     if not tiles:
         raise ValueError("None of the selected tiles are built for this acquisition")
     if len({(t.epsg, t.size) for t in tiles}) > 1:
@@ -200,10 +219,9 @@ def export_stitched(acq: str, tile_ids: list[str]) -> Path:
     bounds = [t.bounds for t in tiles]
     X0, Y0 = min(b[0] for b in bounds), min(b[1] for b in bounds)
     X1, Y1 = max(b[2] for b in bounds), max(b[3] for b in bounds)
-    W, H = round((X1 - X0) / PIXEL), round((Y1 - Y0) / PIXEL)
 
     digest = hashlib.sha1(",".join(t.id for t in tiles).encode()).hexdigest()[:8]
-    name = f"gaia_{acq}_{len(tiles)}tiles_{digest}"
+    name = f"gaia_{acq}_{key}_{len(tiles)}tiles_{digest}"
     outdir = EXPORTS / name
     zpath = EXPORTS / f"{name}.zip"
     if zpath.exists():
@@ -211,16 +229,21 @@ def export_stitched(acq: str, tile_ids: list[str]) -> Path:
     outdir.mkdir(exist_ok=True)
 
     has = {}
-    for f in ("rgb.tif", "dem.tif", "bands.tif", "scl.tif"):
-        has[f[:-4]] = _stitch(f, tiles, acq, outdir, X0, Y1, W, H) is not None
+    for f in ("rgb.tif", "bands.tif", "scl.tif"):
+        has[f[:-4]] = _stitch(f, tiles, lambda tid: imagery_dir(tid, acq), outdir, X0, Y1, X1, Y0) is not None
+    has["dem"] = _stitch("dem.tif", tiles, lambda tid: elev_dir(tid, key), outdir, X0, Y1, X1, Y0) is not None
 
-    metas = [json.loads((tile_dir(t.id, acq) / "meta.json").read_text()) for t in tiles]
+    metas = [json.loads((elev_dir(t.id, key) / "elevation.json").read_text()) for t in tiles]
     hmin, hmax = min(m["hmin"] for m in metas), max(m["hmax"] for m in metas)
+    em = metas[0]
     _qgis_project(outdir, tiles[0].epsg, (X0, Y0, X1, Y1), hmin, hmax, has)
-    (outdir / "README.txt").write_text(QGIS_README.format(acq=acq, n=len(tiles), epsg=tiles[0].epsg))
-    (outdir / "tiles.json").write_text(json.dumps({"acq": acq, "tiles": [t.id for t in tiles]}, indent=2))
+    (outdir / "README.txt").write_text(QGIS_README.format(
+        acq=acq, n=len(tiles), epsg=tiles[0].epsg, elabel=em["label"], pix=em["pixel"],
+        datum=em["datum"], credits=_credits(em["source"])))
+    (outdir / "tiles.json").write_text(json.dumps({"acq": acq, "elevation": key, "tiles": [t.id for t in tiles]}, indent=2))
 
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(outdir.iterdir()):
             z.write(f, f"{name}/{f.name}")
+    shutil.rmtree(outdir)  # the zip is the deliverable; don't keep a second copy
     return zpath

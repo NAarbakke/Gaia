@@ -10,6 +10,9 @@ export interface Job {
   id: string; acq: string; tiles: Record<string, string>; errors: Record<string, string>;
   finished: boolean; done: number; failed: number; total: number;
 }
+export interface ElevationSource {
+  label: string; native: number; default_res: number; datum: string; resolutions: number[];
+}
 export interface Profile {
   distance: number[]; elevation: number[]; lon: number[]; lat: number[];
   length: number; min: number; max: number; ascent: number; descent: number;
@@ -32,13 +35,16 @@ export const api = {
   grid: (geometry: Geometry, tile_km: number) => call<GridResp>('/api/grid', { geometry, tile_km }),
   scenes: (bbox: number[], start: string, end: string, max_cloud: number) =>
     call<Acquisition[]>('/api/scenes', { bbox, start, end, max_cloud }),
-  build: (acq: string, tile_ids: string[]) => call<{ job_id: string }>('/api/build', { acq, tile_ids }),
+  elevationSources: () => call<Record<string, ElevationSource>>('/api/elevation-sources'),
+  build: (acq: string, source: string, res: number, tile_ids: string[]) =>
+    call<{ job_id: string }>('/api/build', { acq, source, res, tile_ids }),
   job: (id: string) => call<Job>(`/api/jobs/${id}`),
-  built: (acq: string) => call<{ built: string[] }>(`/api/built?acq=${encodeURIComponent(acq)}`),
-  profile: (coordinates: number[][]) => call<Profile>('/api/profile', { coordinates }),
-  async exportQgis(acq: string, tile_ids: string[]): Promise<void> {
+  built: (acq: string, elev: string) =>
+    call<{ built: string[] }>(`/api/built?acq=${encodeURIComponent(acq)}&elev=${encodeURIComponent(elev)}`),
+  profile: (coordinates: number[][], source: string) => call<Profile>('/api/profile', { coordinates, source }),
+  async exportQgis(acq: string, elev: string, tile_ids: string[]): Promise<void> {
     const r = await fetch('/api/export/qgis', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acq, tile_ids }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acq, elev, tile_ids }),
     });
     if (!r.ok) throw new Error(await r.text());
     const name = /filename="?([^";]+)/.exec(r.headers.get('Content-Disposition') ?? '')?.[1] ?? 'gaia_qgis.zip';

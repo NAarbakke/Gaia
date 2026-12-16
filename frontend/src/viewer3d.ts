@@ -1,8 +1,8 @@
 /**
  * 3D terrain viewer (Three.js / WebGL2) with chunked level of detail (LOD).
  *
- * Every tile keeps its full-resolution heightmap in memory and is split into CHUNKS x CHUNKS
- * square chunks. Each chunk can be meshed at several levels: level 0 uses every height
+ * Every tile keeps its full-resolution heightmap in memory and is split into square chunks
+ * (4x4 to 8x8 per tile, depending on its resolution). Each chunk can be meshed at several levels: level 0 uses every height
  * sample, level 1 every 2nd, level 2 every 4th, and so on. Each frame, every chunk picks a
  * level from its distance to the camera, so terrain near the camera is dense and distant
  * terrain is cheap. Neighbouring chunks at different levels would show thin cracks along
@@ -13,11 +13,12 @@ import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 
 interface TileMeta {
-  tile_id: string; acq: string; epsg: number; bounds: [number, number, number, number];
+  tile_id: string; epsg: number; bounds: [number, number, number, number];
   size: number; segments: number; step: number; hmin: number; hmax: number;
 }
 
-const CHUNKS = 4; // chunks per tile edge
+/** Chunks per tile edge: ~256 segments each, 4..8 per edge. */
+const chunksPerEdge = (segments: number) => Math.min(8, Math.max(4, segments / 256));
 const LOD_TINTS = [0xffffff, 0xff9d9d, 0xffd27a, 0xb5f58c, 0x8cdcf5, 0xb29cff, 0xff8cf0];
 const SKY = 0xb9d3ea;
 
@@ -59,13 +60,14 @@ class Chunk {
 class TerrainTile {
   readonly group = new THREE.Group();
   readonly chunks: Chunk[] = [];
-  private readonly normals: Float32Array;
+  readonly chunkSize: number;
 
   constructor(readonly meta: TileMeta, private readonly heights: Float32Array,
               readonly texture: THREE.Texture, private readonly origin: [number, number]) {
-    this.normals = this.computeNormals();
-    const n = meta.segments / CHUNKS;
-    for (let i = 0; i < CHUNKS; i++) for (let j = 0; j < CHUNKS; j++) {
+    const k = chunksPerEdge(meta.segments);
+    const n = meta.segments / k;
+    this.chunkSize = meta.size / k;
+    for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
       this.chunks.push(new Chunk(this, i * n, j * n, n, texture));
     }
   }
@@ -81,25 +83,10 @@ class TerrainTile {
     return { x: x0 + c * this.meta.step - this.origin[0], z: this.origin[1] - (y1 - r * this.meta.step) };
   }
 
-  /** Full-resolution normals by central differences (the heightmap has a 1-sample border). */
-  private computeNormals(): Float32Array {
-    const S = this.meta.segments, step2 = 2 * this.meta.step;
-    const out = new Float32Array((S + 1) * (S + 1) * 3);
-    const v = new THREE.Vector3();
-    for (let r = 0; r <= S; r++) {
-      for (let c = 0; c <= S; c++) {
-        const dx = (this.h(r, c + 1) - this.h(r, c - 1)) / step2;
-        const dz = (this.h(r + 1, c) - this.h(r - 1, c)) / step2; // +z points south (down the rows)
-        v.set(-dx, 1, -dz).normalize();
-        out.set([v.x, v.y, v.z], (r * (S + 1) + c) * 3);
-      }
-    }
-    return out;
-  }
-
   buildMesh(chunk: Chunk, level: number): THREE.Mesh {
-    const S = this.meta.segments;
+    const S = this.meta.segments, step2 = 2 * this.meta.step;
     const stride = 2 ** level, n = chunk.n / stride;
+    const v = new THREE.Vector3();
     const grid = (n + 1) * (n + 1);
     const vcount = grid + 4 * n;
     const pos = new Float32Array(vcount * 3), nor = new Float32Array(vcount * 3), uv = new Float32Array(vcount * 2);
@@ -109,8 +96,12 @@ class TerrainTile {
       pos[i * 3] = p.x;
       pos[i * 3 + 1] = this.h(R, C) - drop;
       pos[i * 3 + 2] = p.z;
-      const k = (R * (S + 1) + C) * 3;
-      nor[i * 3] = this.normals[k]; nor[i * 3 + 1] = this.normals[k + 1]; nor[i * 3 + 2] = this.normals[k + 2];
+      // Normal by central differences of the full-resolution heights (the heightmap has a
+      // 1-sample border, so edge vertices get the same normal as in the neighbouring tile).
+      const dx = (this.h(R, C + 1) - this.h(R, C - 1)) / step2;
+      const dz = (this.h(R + 1, C) - this.h(R - 1, C)) / step2; // +z points south
+      v.set(-dx, 1, -dz).normalize();
+      nor[i * 3] = v.x; nor[i * 3 + 1] = v.y; nor[i * 3 + 2] = v.z;
       uv[i * 2] = C / S; uv[i * 2 + 1] = 1 - R / S;
     };
     const R = (r: number) => chunk.r0 + r * stride, C = (c: number) => chunk.c0 + c * stride;
@@ -207,10 +198,10 @@ export class TerrainViewer {
     this.camera.updateProjectionMatrix();
   }
 
-  async load(acq: string, tileIds: string[], onProgress: (done: number, total: number) => void) {
+  async load(acq: string, elevKey: string, tileIds: string[], onProgress: (done: number, total: number) => void) {
     this.clear();
     const metas: TileMeta[] = await Promise.all(
-      tileIds.map((id) => fetch(`/files/${id}/${acq}/meta.json`).then((r) => r.json())));
+      tileIds.map((id) => fetch(`/files/${id}/elev/${elevKey}/elevation.json`).then((r) => r.json())));
     // Shared local origin (centre of all tiles) keeps float32 vertex coordinates precise.
     const xs = metas.flatMap((m) => [m.bounds[0], m.bounds[2]]), ys = metas.flatMap((m) => [m.bounds[1], m.bounds[3]]);
     const origin: [number, number] = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
@@ -220,10 +211,9 @@ export class TerrainViewer {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     let done = 0;
     await Promise.all(metas.map(async (m) => {
-      const base = `/files/${m.tile_id}/${acq}`;
       const [buf, tex] = await Promise.all([
-        fetch(`${base}/heightmap.f32`).then((r) => r.arrayBuffer()),
-        loader.loadAsync(`${base}/texture.jpg`),
+        fetch(`/files/${m.tile_id}/elev/${elevKey}/heightmap.f32`).then((r) => r.arrayBuffer()),
+        loader.loadAsync(`/files/${m.tile_id}/${acq}/texture.jpg`),
       ]);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = maxAniso;
@@ -249,7 +239,7 @@ export class TerrainViewer {
     const scale = this.terrain.scale.y;
     let nearest = Infinity;
     for (const t of this.tiles) {
-      const ref = (t.meta.size / CHUNKS) * this.lodBias; // full detail within one chunk width
+      const ref = t.chunkSize * this.lodBias; // full detail within one chunk width
       for (const c of t.chunks) {
         box.copy(c.box);
         box.min.y *= scale; box.max.y *= scale;
@@ -290,7 +280,7 @@ export class TerrainViewer {
       this.statsEl.textContent =
         `${fps.toFixed(0)} fps\n` +
         `${this.renderer.info.render.triangles.toLocaleString()} triangles drawn\n` +
-        `${this.tiles.length} tiles × ${CHUNKS * CHUNKS} chunks\n${lv}\n` +
+        `${this.tiles.length} tiles, ${this.tiles.reduce((a, t) => a + t.chunks.length, 0)} chunks\n${lv}\n` +
         `L0 = full detail, each level halves it`;
     }
   };

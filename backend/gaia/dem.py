@@ -9,7 +9,6 @@ from pathlib import Path
 import httpx
 import numpy as np
 import rasterio
-from pyproj import Geod
 from rasterio.enums import Resampling
 from rasterio.transform import array_bounds
 from rasterio.vrt import WarpedVRT
@@ -73,29 +72,8 @@ def read_dem(crs, transform, width: int, height: int) -> np.ndarray:
     return np.nan_to_num(out, nan=0.0)
 
 
-_geod = Geod(ellps="WGS84")
-
-
-def profile(coords: list[list[float]], samples: int = 600) -> dict:
-    """Elevation profile along a lon/lat polyline."""
-    if len(coords) < 2:
-        raise ValueError("A profile needs at least two points")
-    seg_len = [_geod.inv(a[0], a[1], b[0], b[1])[2] for a, b in zip(coords, coords[1:])]
-    total = sum(seg_len)
-    if total <= 0:
-        raise ValueError("Profile line has zero length")
-
-    lons, lats, dist = [coords[0][0]], [coords[0][1]], [0.0]
-    acc = 0.0
-    for (a, b), L in zip(zip(coords, coords[1:]), seg_len):
-        k = max(1, round(samples * L / total))
-        mids = _geod.npts(a[0], a[1], b[0], b[1], k - 1) if k > 1 else []
-        for i, (lo, la) in enumerate(list(mids) + [(b[0], b[1])], start=1):
-            lons.append(lo)
-            lats.append(la)
-            dist.append(acc + L * i / k)
-        acc += L
-
+def sample_points(lons: list[float], lats: list[float]) -> np.ndarray:
+    """Copernicus elevation at lon/lat points (nearest 30 m cell; sea/missing = 0)."""
     elev = np.zeros(len(lons), dtype=np.float64)
     cells: dict[tuple[int, int], list[int]] = defaultdict(list)
     for i, (lo, la) in enumerate(zip(lons, lats)):
@@ -105,18 +83,5 @@ def profile(coords: list[list[float]], samples: int = 600) -> dict:
         if p is None:
             continue
         with rasterio.open(p) as src:
-            vals = [v[0] for v in src.sample([(lons[i], lats[i]) for i in idx])]
-        elev[idx] = vals
-
-    diffs = np.diff(elev)
-    return {
-        "distance": [round(d, 1) for d in dist],
-        "elevation": [round(float(e), 1) for e in elev],
-        "lon": lons,
-        "lat": lats,
-        "length": round(total, 1),
-        "min": round(float(elev.min()), 1),
-        "max": round(float(elev.max()), 1),
-        "ascent": round(float(diffs[diffs > 0].sum()), 1),
-        "descent": round(float(-diffs[diffs < 0].sum()), 1),
-    }
+            elev[idx] = [v[0] for v in src.sample([(lons[i], lats[i]) for i in idx])]
+    return elev

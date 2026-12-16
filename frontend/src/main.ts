@@ -2,7 +2,7 @@ import * as maplibregl from 'maplibre-gl';
 import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
-import { api, type Acquisition, type FC, type Geometry, type GridResp, type Profile } from './api';
+import { api, type Acquisition, type ElevationSource, type FC, type Geometry, type GridResp, type Profile } from './api';
 import { destroyProfileChart, showProfileChart } from './profile';
 import { TerrainViewer } from './viewer3d';
 
@@ -20,6 +20,12 @@ let profilePts: [number, number][] = [];
 let profile: Profile | null = null;
 let viewer: TerrainViewer | null = null;
 let countries: FC = EMPTY;
+let elevSources: Record<string, ElevationSource> = {};
+
+const elevSource = () => $<HTMLSelectElement>('elev-source').value;
+const elevRes = () => Number($<HTMLSelectElement>('elev-res').value);
+/** Must match backend build.elev_key(): "<source>_<res>m". */
+const elevKey = () => `${elevSource()}_${elevRes()}m`;
 
 const status = (msg = '') => ($('status').textContent = msg);
 async function guard(fn: () => Promise<void>) {
@@ -74,6 +80,12 @@ map.on('load', async () => {
   map.addLayer({ id: 'profile-pt', type: 'circle', source: 'profile-pt', paint: { 'circle-radius': 6, 'circle-color': '#dc2626', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
 
   await guard(async () => {
+    elevSources = await api.elevationSources();
+    const sel = $<HTMLSelectElement>('elev-source');
+    sel.innerHTML = Object.entries(elevSources).map(([k, s]) => `<option value="${k}">${s.label}</option>`).join('');
+    fillResolutions();
+  });
+  await guard(async () => {
     status('Loading country borders…');
     countries = await api.countries();
     src('countries').setData(countries);
@@ -112,7 +124,13 @@ function updateSelectionUi() {
   const n = selected.size;
   const nBuilt = [...selected].filter((id) => built.has(id)).length;
   $('sel-info').textContent = `${n} selected` + (acq ? ` · ${nBuilt} built for this scene` : '');
-  $<HTMLButtonElement>('btn-build').disabled = !acq || n === 0;
+  $<HTMLButtonElement>('btn-build').disabled = !acq || n === 0 || nBuilt === n;
+  $('next-step').textContent =
+    !grid ? 'Next: choose an area and click “Make tile grid” (step 1).'
+    : n === 0 ? 'Next: select tiles on the map (step 2).'
+    : !acq ? 'Next: search for scenes and click one (step 3).'
+    : nBuilt < n ? `Next: click “Build selected tiles” (${n - nBuilt} of ${n} not built with this scene + elevation).`
+    : '';
   $<HTMLButtonElement>('btn-3d').disabled = nBuilt === 0;
   $<HTMLButtonElement>('btn-qgis').disabled = nBuilt === 0;
   $<HTMLButtonElement>('btn-download').disabled = !(n === 1 && nBuilt === 1);
@@ -126,7 +144,7 @@ $('btn-clear').onclick = () => {
 async function refreshBuilt() {
   if (!grid) return;
   built.forEach((id) => map.setFeatureState({ source: 'grid', id }, { built: false }));
-  built = new Set(acq ? (await api.built(acq.key)).built : []);
+  built = new Set(acq ? (await api.built(acq.key, elevKey())).built : []);
   built.forEach((id) => map.setFeatureState({ source: 'grid', id }, { built: true }));
   updateSelectionUi();
 }
@@ -265,7 +283,7 @@ $('btn-scenes').onclick = () => guard(async () => {
 $('btn-build').onclick = () => guard(async () => {
   if (!acq) return;
   const ids = [...selected];
-  const { job_id } = await api.build(acq.key, ids);
+  const { job_id } = await api.build(acq.key, elevSource(), elevRes(), ids);
   const info = $('build-info');
   for (;;) {
     const j = await api.job(job_id);
@@ -287,13 +305,13 @@ const builtSelection = () => [...selected].filter((id) => built.has(id));
 
 $('btn-download').onclick = () => {
   const [id] = builtSelection();
-  if (id && acq) location.href = `/api/tiles/${id}/${acq.key}/download`;
+  if (id && acq) location.href = `/api/tiles/${id}/download?acq=${encodeURIComponent(acq.key)}&elev=${encodeURIComponent(elevKey())}`;
 };
 
 $('btn-qgis').onclick = () => guard(async () => {
   if (!acq) return;
   status('Stitching tiles for QGIS…');
-  await api.exportQgis(acq.key, builtSelection());
+  await api.exportQgis(acq.key, elevKey(), builtSelection());
   status('Export downloaded. Open gaia.qgs; see README.txt inside for the 3D view.');
 });
 
@@ -304,7 +322,7 @@ $('btn-3d').onclick = () => guard(async () => {
   viewer ??= new TerrainViewer($('viewer'), $('viewer-stats'));
   viewer.exaggeration = Number($<HTMLInputElement>('exag').value);
   viewer.lodBias = Number($<HTMLInputElement>('lod-bias').value);
-  await viewer.load(acq.key, builtSelection(), (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
+  await viewer.load(acq.key, elevKey(), builtSelection(), (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
 });
 $('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
 $<HTMLInputElement>('exag').oninput = (e) => {
@@ -337,9 +355,9 @@ async function finishProfile() {
   if (profilePts.length < 2) { profilePts = []; drawProfileLine(); return; }
   await guard(async () => {
     status('Sampling elevation…');
-    profile = await api.profile(profilePts);
+    profile = await api.profile(profilePts, elevSource());
     $('profile-panel').hidden = false;
-    $('profile-stats').textContent =
+    $('profile-stats').textContent = `${elevSources[elevSource()]?.label ?? ''} · ` +
       `Length ${(profile.length / 1000).toFixed(2)} km · min ${profile.min} m · max ${profile.max} m · ` +
       `ascent ${profile.ascent} m · descent ${profile.descent} m`;
     showProfileChart($('profile-chart'), profile, (i) => {
@@ -371,3 +389,29 @@ $('btn-profile-close').onclick = () => {
   profilePts = [];
   drawProfileLine();
 };
+
+// ---------- elevation source / resolution ----------
+function fillResolutions() {
+  const s = elevSources[elevSource()];
+  if (!s) return;
+  const sel = $<HTMLSelectElement>('elev-res');
+  sel.innerHTML = s.resolutions.map((r) =>
+    `<option value="${r}" ${r === s.default_res ? 'selected' : ''}>${r} m${r === s.native ? ' (native)' : r < s.native ? ' (interpolated)' : ''}</option>`).join('');
+  updateElevNote();
+}
+
+function updateElevNote() {
+  const s = elevSources[elevSource()];
+  const r = elevRes();
+  const mesh = Math.min(2048, 2 ** Math.ceil(Math.log2(Math.max(64, 10000 / r))));
+  $('elev-note').textContent =
+    `Heights in m (${s.datum}). For a 10 km tile: GIS DEM ${Math.round(10000 / r)}² px, ` +
+    `3D mesh ${mesh} segments (${(10000 / mesh).toFixed(1)} m)` +
+    (r <= 2 ? '. 1–2 m tiles are large (up to ~170 MB) and take a few minutes each.' : '.') +
+    (elevSource().startsWith('kartverket') ? ' Outside Norway, Copernicus fills in.' : '');
+}
+
+$('elev-source').onchange = () => { fillResolutions(); void guard(refreshBuilt); };
+$('elev-res').onchange = () => { updateElevNote(); void guard(refreshBuilt); };
+
+updateSelectionUi();

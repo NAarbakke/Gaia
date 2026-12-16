@@ -16,6 +16,9 @@ button { display: block; width: 100%; margin: 6px 0; padding: 6px 8px; border: 1
 button:hover:not(:disabled) { background: #eaf1fb; }
 button:disabled { opacity: 0.5; cursor: default; }
 button.active { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+select { width: 100%; padding: 4px; }
+.next-step { margin: 6px 0; padding: 6px 8px; border-radius: 4px; background: #fff7e6; border: 1px solid #f5c26b; color: #7a4b00; }
+.next-step:empty { display: none; }
 #status { margin-top: 8px; min-height: 18px; color: #9a3412; white-space: pre-wrap; }
 
 #scenes { max-height: 320px; overflow-y: auto; }

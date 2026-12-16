@@ -12,8 +12,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import dem, export, grid, stac
-from .build import build_tile, built_tiles, is_built
+from . import elevation, export, grid, stac
+from .build import build_tile, built_tiles, elev_key, is_built
 from .config import DATA, TILES_DIR
 
 app = FastAPI(title="Gaia")
@@ -65,16 +65,23 @@ _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 
 
+@app.get("/api/elevation-sources")
+def elevation_sources():
+    return elevation.SOURCES
+
+
 class BuildReq(BaseModel):
     acq: str
+    source: str = "copernicus"
+    res: float = 30
     tile_ids: list[str]
 
 
-def _run(job_id: str, tid: str, acq: str):
+def _run(job_id: str, tid: str, acq: str, source: str, res: float):
     job = _jobs[job_id]
     job["tiles"][tid] = "running"
     try:
-        build_tile(tid, acq)
+        build_tile(tid, acq, source, res)
         job["tiles"][tid] = "done"
     except Exception as e:  # report per tile, keep going
         traceback.print_exc()
@@ -86,16 +93,21 @@ def _run(job_id: str, tid: str, acq: str):
 def build(req: BuildReq):
     if len(req.tile_ids) > 400:
         raise HTTPException(400, "Build at most 400 tiles at a time")
+    try:
+        elevation.check(req.source, req.res)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    key = elev_key(req.source, req.res)
     job_id = uuid.uuid4().hex[:10]
-    job = {"id": job_id, "acq": req.acq, "tiles": {}, "errors": {}}
+    job = {"id": job_id, "acq": req.acq, "elev": key, "tiles": {}, "errors": {}}
     with _jobs_lock:
         _jobs[job_id] = job
     for tid in req.tile_ids:
-        if is_built(tid, req.acq):
+        if is_built(tid, req.acq, key):
             job["tiles"][tid] = "done"
         else:
             job["tiles"][tid] = "queued"
-            _executor.submit(_run, job_id, tid, req.acq)
+            _executor.submit(_run, job_id, tid, req.acq, req.source, req.res)
     return {"job_id": job_id}
 
 
@@ -110,27 +122,28 @@ def job_status(job_id: str):
 
 
 @app.get("/api/built")
-def built(acq: str):
-    return {"built": built_tiles(acq)}
+def built(acq: str, elev: str):
+    return {"built": built_tiles(acq, elev)}
 
 
-@app.get("/api/tiles/{tid}/{acq}/download")
-def download_tile(tid: str, acq: str):
-    if not is_built(tid, acq):
+@app.get("/api/tiles/{tid}/download")
+def download_tile(tid: str, acq: str, elev: str):
+    if not is_built(tid, acq, elev):
         raise HTTPException(404, "Tile not built")
-    p = export.export_tile(tid, acq)
+    p = export.export_tile(tid, acq, elev)
     return FileResponse(p, filename=p.name, media_type="application/zip")
 
 
 class ExportReq(BaseModel):
     acq: str
+    elev: str
     tile_ids: list[str]
 
 
 @app.post("/api/export/qgis")
 def export_qgis(req: ExportReq):
     try:
-        p = export.export_stitched(req.acq, req.tile_ids)
+        p = export.export_stitched(req.acq, req.elev, req.tile_ids)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return FileResponse(p, filename=p.name, media_type="application/zip")
@@ -138,16 +151,18 @@ def export_qgis(req: ExportReq):
 
 class ProfileReq(BaseModel):
     coordinates: list[list[float]]
+    source: str = "copernicus"
     samples: int = 600
 
 
 @app.post("/api/profile")
 def profile(req: ProfileReq):
     try:
-        return dem.profile(req.coordinates, min(max(req.samples, 50), 5000))
+        elevation.check(req.source, 1)
+        return elevation.profile(req.source, req.coordinates, min(max(req.samples, 50), 5000))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
-# Built tile files (meta.json, heightmap.f32, texture.jpg ...) for the 3D viewer.
+# Built tile files (texture.jpg, elev/<key>/heightmap.f32 ...) for the 3D viewer.
 app.mount("/files", StaticFiles(directory=TILES_DIR), name="files")

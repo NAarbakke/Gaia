@@ -29,6 +29,13 @@
 
 > use git
 
+### 4. Elevation sources
+
+> use kartverket elevation data, make it possible to choose elevetion source. also, what do
+> you mean by "draw elevation profile"?
+
+> i want to be able to choose between all fidelity/resolution levels for my elevation data
+
 ## Requirements
 
 | # | Requirement | Status |
@@ -47,6 +54,9 @@
 | R12 | Level of detail: full quality near the camera, lower further away | Done: chunked LOD (4×4 chunks per tile) |
 | R13 | Single user, runs locally | Done: no auth, no queue, local file cache |
 | R14 | Version control with git | Done |
+| R15 | Kartverket elevation data (Norway) | Done: DTM and DOM, 1 m native, WCS + point API; Copernicus fills outside Norway |
+| R16 | Choose the elevation source | Done: picker in step 4; profiles use the same source |
+| R17 | Choose any resolution level for elevation | Done: Kartverket 1–100 m, Copernicus 10–100 m. GIS DEM at full chosen resolution; game heightmap up to 8193²; browser mesh up to 2048 segments per tile |
 
 ## Decisions
 
@@ -60,13 +70,19 @@
 - **Acquisition.** All granules from one satellite on one UTC day are mosaicked together.
 - **Build on demand.** Tiles are built only when asked for and then cached. Nothing is
   precomputed for a whole country.
+- **Imagery and elevation are separate products** (per scene, and per source + resolution),
+  so either can change without rebuilding the other.
+- **Elevation from one padded fetch per tile.** The DEM, 3D heightmap and game heightmap are
+  all derived from the same fetch, which keeps tile edges identical between neighbours.
+  Kartverket returns 0 both for sea and outside Norway; zeros outside Norway's border
+  (Natural Earth, shrunk by about 2 km) are filled from Copernicus.
 - **3D heightmap.** Samples sit exactly on mesh vertices, with a 1-sample border for normals,
   so neighbouring tiles have identical shared edges.
 
 ## Open items / ideas
 
 - glTF mesh export per tile
-- Kartverket 1 m DEM for Norway, as a swappable elevation source
 - Cloud masking based on the scene classification band (SCL)
-- Draw elevation profiles in the 3D view
+- Draw elevation profiles in the 3D view: click points on the terrain, show the line draped
+  on it, and link it to the chart
 - Move mesh building to a web worker so changing detail level never causes a stutter

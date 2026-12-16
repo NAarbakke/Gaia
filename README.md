@@ -29,7 +29,8 @@ Open http://localhost:5173.
 3. **Select tiles**: click, Shift + drag to box-select, Alt + click to deselect.
 4. **Scene**: pick dates and a max cloud %, *Search scenes*, click one. An acquisition is
    everything one satellite captured over the area that day.
-5. **Build**: about 30 s per 10 km tile. Built tiles turn green.
+5. **Elevation**: choose a source and resolution in step 4 (see below), then **Build**.
+   Imagery takes about 30 s per 10 km tile. Built tiles turn green.
 6. **Use**:
    - *Open 3D view*: the selected built tiles as one terrain. Has sliders for vertical
      exaggeration and detail, and toggles for "Colour by LOD" and wireframe.
@@ -45,6 +46,28 @@ Open http://localhost:5173.
   (Cloud-Optimized GeoTIFFs on AWS).
 - Copernicus DEM GLO-30, from the `copernicus-dem-30m` AWS bucket. Each 1° cell is cached in
   `backend/data/dem_cache` after its first use.
+- Kartverket's national elevation model (Norway, 1 m, DTM = bare ground, DOM = surface),
+  from Geonorge's WCS (tiles) and the Høydedata API (profiles). Outside Norway it is
+  filled from Copernicus. © Kartverket, CC BY 4.0.
+
+## Elevation sources and resolution
+
+| Source | Native | Selectable | Heights |
+|---|---|---|---|
+| Copernicus GLO-30 | 30 m, global | 10–100 m | m, EGM2008 |
+| Kartverket DTM / DOM | 1 m, Norway | 1–100 m | m, NN2000 |
+
+The chosen resolution sets each output separately, within limits:
+- **`dem.tif` (GIS):** exactly the chosen resolution.
+- **Game heightmap:** up to 8193² per tile.
+- **Browser 3D mesh:** up to 2048 segments per tile edge.
+
+Grids coarser than the source are averaged, not point-sampled. Rough cost for a 10 km tile
+from Kartverket: 5 m takes about 10 s and 11 MB; 1 m takes about 3 min and 165 MB for the
+DEM, plus 130 MB for the game heightmap.
+
+Imagery and elevation are separate products, so switching elevation never re-downloads imagery:
+`tiles/<tile>/<scene>/` and `tiles/<tile>/elev/<source>_<res>m/`.
 - Country borders: Natural Earth 1:50m.
 
 Generated data lives in `backend/data/` (ignored by git).
@@ -56,14 +79,14 @@ Generated data lives in `backend/data/` (ignored by git).
 | `bands.tif` | 12 Sentinel-2 bands, uint16, scale/offset stored per band |
 | `scl.tif` | Scene classification (clouds, water, snow…) |
 | `rgb.tif` | True colour |
-| `dem.tif` | Elevation, metres (EGM2008), 10 m grid |
-| `heightmap16.png`, `heightmap.r16` | 16-bit heightmap (513×513 for 10 km), for Unity/Unreal/Godot |
+| `dem.tif` | Elevation in metres, at the chosen resolution |
+| `heightmap16.png`, `heightmap.r16` | 16-bit heightmap, (2^k+1)² up to 8193², for Unity/Unreal/Godot |
 | `texture.jpg` | Colour texture |
 | `heightmap.f32` | 3D viewer heightmap: vertex-aligned, 1-sample border |
 
 ## 3D level of detail
 
-Each tile is split into 4×4 chunks. Every frame, each chunk chooses a mesh resolution from
+Each tile is split into 4×4 to 8×8 chunks (about 256 mesh segments each). Every frame, each chunk chooses a mesh resolution from
 its distance to the camera: full detail nearby, half as many vertices per edge for each
 doubling of distance. Skirts hide cracks where neighbouring chunks are at different levels.
 Mipmapped textures do the same for imagery.
