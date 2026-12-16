@@ -49,6 +49,7 @@ Open http://localhost:5173.
 - Kartverket's national elevation model (Norway, 1 m, DTM = bare ground, DOM = surface),
   from Geonorge's WCS (tiles) and the Høydedata API (profiles). Outside Norway it is
   filled from Copernicus. © Kartverket, CC BY 4.0.
+- Country borders: Natural Earth 1:50m.
 
 ## Elevation sources and resolution
 
@@ -68,7 +69,6 @@ DEM, plus 130 MB for the game heightmap.
 
 Imagery and elevation are separate products, so switching elevation never re-downloads imagery:
 `tiles/<tile>/<scene>/` and `tiles/<tile>/elev/<source>_<res>m/`.
-- Country borders: Natural Earth 1:50m.
 
 Generated data lives in `backend/data/` (ignored by git).
 
