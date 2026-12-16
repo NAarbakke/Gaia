@@ -171,10 +171,11 @@ export class TerrainViewer {
   readonly uniforms = sharedUniforms();
 
   constructor(private readonly container: HTMLElement, private readonly statsEl: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    // Transparent canvas: the sky gradient is CSS on the container (see updateHorizon).
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     container.appendChild(this.renderer.domElement);
-    this.scene.background = new THREE.Color(SKY);
     this.scene.add(this.terrain);
     setSun(this.uniforms, 225, 35); // from the south-west, 35 degrees up
 
@@ -185,6 +186,23 @@ export class TerrainViewer {
 
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(container);
+  }
+
+  private horizonPct = -1;
+  private readonly hv = new THREE.Vector3();
+  /** Tell the CSS sky gradient where the horizon is on screen, so it meets the fog colour there. */
+  private updateHorizon() {
+    const cam = this.camera, v = this.hv;
+    cam.getWorldDirection(v);
+    v.y = 0;
+    if (v.lengthSq() < 1e-6) v.set(0, 0, -1);
+    v.normalize().multiplyScalar(cam.far * 0.5).add(cam.position);
+    v.project(cam);
+    const pct = Math.round(Math.min(Math.max((1 - v.y) * 50, -50), 150) * 2) / 2;
+    if (pct !== this.horizonPct) {
+      this.horizonPct = pct;
+      this.container.style.setProperty('--horizon', `${pct}%`);
+    }
   }
 
   set exaggeration(v: number) { this.terrain.scale.y = v; this.uniforms.exag.value = v; }
@@ -294,6 +312,7 @@ export class TerrainViewer {
     requestAnimationFrame(this.loop);
     this.controls.update();
     this.updateLod();
+    this.updateHorizon();
     this.renderer.render(this.scene, this.camera);
 
     this.frames++;

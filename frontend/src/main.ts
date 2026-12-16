@@ -27,30 +27,70 @@ const elevRes = () => Number($<HTMLSelectElement>('elev-res').value);
 /** Must match backend build.elev_key(): "<source>_<res>m". */
 const elevKey = () => `${elevSource()}_${elevRes()}m`;
 
-const status = (msg = '') => ($('status').textContent = msg);
+const status = (msg = '', error = false) => {
+  $('status').textContent = msg;
+  $('status').classList.toggle('error', error);
+};
 async function guard(fn: () => Promise<void>) {
-  try { status(''); await fn(); } catch (e) { status(String((e as Error).message ?? e)); }
+  try { status(''); await fn(); } catch (e) { status(String((e as Error).message ?? e), true); }
 }
 
 // ---------- map ----------
+const BASEMAPS = [['light', 'Light'], ['osm', 'OSM'], ['satellite', 'Satellite']] as const;
 const map = new maplibregl.Map({
   container: 'map',
   style: {
     version: 8,
     sources: {
+      light: {
+        type: 'raster', tileSize: 256, maxzoom: 16,
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}'],
+        attribution: 'Basemap © Esri, HERE, Garmin, © OpenStreetMap contributors · Copernicus Sentinel-2 & DEM (ESA)',
+      },
+      'light-labels': {
+        type: 'raster', tileSize: 256, maxzoom: 16,
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}'],
+      },
       osm: {
         type: 'raster', tileSize: 256, maxzoom: 19,
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
         attribution: '© OpenStreetMap contributors · Copernicus Sentinel-2 & DEM (ESA)',
       },
+      satellite: {
+        type: 'raster', tileSize: 256, maxzoom: 19,
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+        attribution: 'Imagery © Esri, Maxar, Earthstar Geographics · Copernicus Sentinel-2 & DEM (ESA)',
+      },
     },
-    layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+    layers: [...BASEMAPS.map(([id]) => id), 'light-labels'].map((id) => ({
+      id, type: 'raster' as const, source: id,
+      layout: { visibility: id.startsWith('light') ? 'visible' as const : 'none' as const },
+    })),
   },
   center: [12, 63],
   zoom: 3.5,
   boxZoom: false,
 });
 map.addControl(new maplibregl.NavigationControl(), 'top-right');
+map.addControl({
+  onAdd() {
+    const el = document.createElement('div');
+    el.className = 'maplibregl-ctrl maplibregl-ctrl-group basemaps';
+    for (const [id, label] of BASEMAPS) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.classList.toggle('on', id === 'light');
+      b.onclick = () => {
+        for (const [other] of BASEMAPS) map.setLayoutProperty(other, 'visibility', other === id ? 'visible' : 'none');
+        map.setLayoutProperty('light-labels', 'visibility', id === 'light' ? 'visible' : 'none');
+        el.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      };
+      el.appendChild(b);
+    }
+    return el;
+  },
+  onRemove() {},
+}, 'top-left');
 map.addControl(new maplibregl.ScaleControl(), 'bottom-right');
 
 const src = (id: string) => map.getSource(id) as GeoJSONSource;
@@ -63,19 +103,19 @@ map.on('load', async () => {
 
   map.addLayer({ id: 'countries-fill', type: 'fill', source: 'countries', paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
   map.addLayer({ id: 'countries-line', type: 'line', source: 'countries', paint: { 'line-color': '#556', 'line-width': 0.5, 'line-opacity': 0.5 } });
-  map.addLayer({ id: 'region-line', type: 'line', source: 'region', paint: { 'line-color': '#1f6feb', 'line-width': 2 } });
+  map.addLayer({ id: 'region-line', type: 'line', source: 'region', paint: { 'line-color': '#2563eb', 'line-width': 2 } });
   map.addLayer({
     id: 'grid-fill', type: 'fill', source: 'grid',
     paint: {
-      'fill-color': ['case', ['boolean', ['feature-state', 'selected'], false], '#1f6feb',
+      'fill-color': ['case', ['boolean', ['feature-state', 'selected'], false], '#2563eb',
                      ['boolean', ['feature-state', 'built'], false], '#16a34a', '#ffffff'],
       'fill-opacity': ['case', ['boolean', ['feature-state', 'selected'], false], 0.45,
-                       ['boolean', ['feature-state', 'built'], false], 0.35, 0.05],
+                       ['boolean', ['feature-state', 'built'], false], 0.4, 0.08],
     },
   });
-  map.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': '#1e3a5f', 'line-width': 0.6, 'line-opacity': 0.7 } });
+  map.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': '#334155', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.3, 9, 1], 'line-opacity': 0.55 } });
   map.addLayer({ id: 'footprint-line', type: 'line', source: 'footprint', paint: { 'line-color': '#ea580c', 'line-width': 2, 'line-dasharray': [2, 2] } });
-  map.addLayer({ id: 'rect-fill', type: 'fill', source: 'rect', paint: { 'fill-color': '#1f6feb', 'fill-opacity': 0.15 } });
+  map.addLayer({ id: 'rect-fill', type: 'fill', source: 'rect', paint: { 'fill-color': '#2563eb', 'fill-opacity': 0.12 } });
   map.addLayer({ id: 'profile-line', type: 'line', source: 'profile', paint: { 'line-color': '#dc2626', 'line-width': 3 } });
   map.addLayer({ id: 'profile-pt', type: 'circle', source: 'profile-pt', paint: { 'circle-radius': 6, 'circle-color': '#dc2626', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
 

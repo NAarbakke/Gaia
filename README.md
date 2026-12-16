@@ -50,6 +50,7 @@ Open http://localhost:5173.
   from Geonorge's WCS (tiles) and the Høydedata API (profiles). Outside Norway it is
   filled from Copernicus. © Kartverket, CC BY 4.0.
 - Country borders: Natural Earth 1:50m.
+- Basemaps: Esri Light Gray Canvas (default) and World Imagery, or OpenStreetMap. Switch in the top-left of the map. Fine for personal use; attribution is shown on the map.
 
 ## Elevation sources and resolution
 

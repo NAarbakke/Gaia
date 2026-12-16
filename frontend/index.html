@@ -4,26 +4,42 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Gaia</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%232563eb'/%3E%3Cpath d='M6 20l5-7 4 5 3-3 8 9a15 15 0 0 1-20-4z' fill='%2386efac'/%3E%3C/svg%3E" />
   </head>
   <body>
     <aside id="sidebar">
-      <h1>Gaia</h1>
+      <header class="brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="g-sea" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient>
+          </defs>
+          <circle cx="16" cy="16" r="15" fill="url(#g-sea)"/>
+          <path d="M6 20l5-7 4 5 3-3 8 9a15 15 0 0 1-20-4z" fill="#86efac"/>
+          <path d="M11 13l2.2 3h-4.4zM18 15l1.6 2h-3.2z" fill="#fff" opacity=".9"/>
+          <path d="M3 13h26M2 18h28M16 1a22 22 0 0 1 0 30M16 1a22 22 0 0 0 0 30" stroke="#fff" stroke-opacity=".25" fill="none"/>
+        </svg>
+        <div>
+          <h1>Gaia</h1>
+          <p>Sentinel-2 &amp; elevation tiles</p>
+        </div>
+      </header>
+      <div class="scroll">
 
       <section>
-        <h2>1 · Area</h2>
+        <h2><span class="step">1</span>Area</h2>
         <p class="hint">Click a country on the map, or draw a rectangle.</p>
         <div class="row">
           <button id="btn-rect">Draw rectangle</button>
         </div>
         <div id="region-name" class="value">No area selected</div>
         <label>Tile size (km) <input id="tile-km" type="number" value="10" min="1" max="100" step="1" /></label>
-        <button id="btn-grid" disabled>Make tile grid</button>
+        <button id="btn-grid" class="primary" disabled>Make tile grid</button>
         <div id="grid-info" class="value"></div>
       </section>
 
       <section>
-        <h2>2 · Tiles</h2>
-        <p class="hint">Click tiles to select. Shift + drag to box-select. Alt + click to deselect.</p>
+        <h2><span class="step">2</span>Tiles</h2>
+        <p class="hint">Click tiles to select. <kbd>Shift</kbd> + drag to box-select, <kbd>Alt</kbd> + click to deselect.</p>
         <div class="row">
           <button id="btn-clear">Clear selection</button>
         </div>
@@ -31,41 +47,49 @@
       </section>
 
       <section>
-        <h2>3 · Scene (date)</h2>
+        <h2><span class="step">3</span>Scene (date)</h2>
         <div class="row">
           <label>From <input id="date-from" type="date" /></label>
           <label>To <input id="date-to" type="date" /></label>
         </div>
         <label>Max cloud % <input id="max-cloud" type="number" value="20" min="0" max="100" /></label>
-        <button id="btn-scenes" disabled>Search scenes</button>
+        <button id="btn-scenes" class="primary" disabled>Search scenes</button>
         <div id="scenes"></div>
       </section>
 
       <section>
-        <h2>4 · Build &amp; use</h2>
+        <h2><span class="step">4</span>Build &amp; use</h2>
         <div id="acq-info" class="value">No scene chosen</div>
         <label>Elevation source <select id="elev-source"></select></label>
         <label>Elevation resolution <select id="elev-res"></select></label>
         <div id="elev-note" class="hint"></div>
         <div id="next-step" class="next-step"></div>
-        <button id="btn-build" disabled>Build selected tiles</button>
+        <button id="btn-build" class="primary" disabled>Build selected tiles</button>
         <div id="build-info" class="value"></div>
-        <button id="btn-3d" disabled>Open 3D view (selected)</button>
-        <button id="btn-download" disabled>Download tile (1 selected)</button>
-        <button id="btn-qgis" disabled>Export stitched for QGIS</button>
+        <div class="actions">
+          <button id="btn-3d" disabled>Open 3D view</button>
+          <button id="btn-download" disabled>Download tile</button>
+          <button id="btn-qgis" disabled>Export for QGIS</button>
+        </div>
       </section>
 
       <section>
-        <h2>5 · Elevation profile</h2>
+        <h2><span class="step">5</span>Elevation profile</h2>
         <p class="hint">Click points on the map, double-click to finish. Uses the elevation source chosen in step 4.</p>
         <button id="btn-profile">Draw profile</button>
       </section>
+      </div>
       <div id="status"></div>
     </aside>
 
     <main>
       <div id="map"></div>
       <div id="box" hidden></div>
+      <div class="legend">
+        <span><i style="background:#ffffff"></i>Tile</span>
+        <span><i style="background:#2563eb"></i>Selected</span>
+        <span><i style="background:#16a34a"></i>Built</span>
+      </div>
       <div id="profile-panel" hidden>
         <div class="panel-head">
           <span id="profile-stats"></span>
@@ -76,16 +100,20 @@
       <div id="viewer" hidden>
         <div id="viewer-ui">
           <button id="btn-3d-close">← Back to map</button>
-          <label>Vertical exaggeration <input id="exag" type="range" min="1" max="4" step="0.1" value="1.5" /> <span id="exag-v">1.5×</span></label>
-          <label>Mesh detail (LOD) <input id="lod-bias" type="range" min="0.25" max="4" step="0.25" value="1" /> <span id="lod-bias-v">1×</span></label>
-          <label>Sun direction <input id="sun-az" type="range" min="0" max="360" step="5" value="225" /> <span id="sun-az-v">225°</span></label>
-          <label>Sun height <input id="sun-el" type="range" min="5" max="85" step="1" value="35" /> <span id="sun-el-v">35°</span></label>
-          <label>Relief shading <input id="shade" type="range" min="0" max="1" step="0.05" value="0.7" /> <span id="shade-v">0.7</span></label>
-          <label>Close-up detail <input id="detail" type="range" min="0" max="1" step="0.05" value="0.5" /> <span id="detail-v">0.5</span></label>
-          <label>Brightness <input id="brightness" type="range" min="0.5" max="2" step="0.05" value="1" /> <span id="brightness-v">1</span></label>
-          <label>Saturation <input id="saturation" type="range" min="0" max="2" step="0.05" value="1" /> <span id="saturation-v">1</span></label>
-          <label><input id="lod-colors" type="checkbox" /> Colour by LOD</label>
-          <label><input id="wireframe" type="checkbox" /> Wireframe</label>
+          <h3>Terrain</h3>
+          <label class="slider">Exaggeration <input id="exag" type="range" min="1" max="4" step="0.1" value="1.5" /> <span id="exag-v">1.5×</span></label>
+          <label class="slider">Mesh detail <input id="lod-bias" type="range" min="0.25" max="4" step="0.25" value="1" /> <span id="lod-bias-v">1×</span></label>
+          <label class="slider">Close-up detail <input id="detail" type="range" min="0" max="1" step="0.05" value="0.5" /> <span id="detail-v">0.5</span></label>
+          <h3>Lighting</h3>
+          <label class="slider">Sun direction <input id="sun-az" type="range" min="0" max="360" step="5" value="225" /> <span id="sun-az-v">225°</span></label>
+          <label class="slider">Sun height <input id="sun-el" type="range" min="5" max="85" step="1" value="35" /> <span id="sun-el-v">35°</span></label>
+          <label class="slider">Relief shading <input id="shade" type="range" min="0" max="1" step="0.05" value="0.7" /> <span id="shade-v">0.7</span></label>
+          <h3>Colour</h3>
+          <label class="slider">Brightness <input id="brightness" type="range" min="0.5" max="2" step="0.05" value="1" /> <span id="brightness-v">1</span></label>
+          <label class="slider">Saturation <input id="saturation" type="range" min="0" max="2" step="0.05" value="1" /> <span id="saturation-v">1</span></label>
+          <h3>Debug</h3>
+          <label class="check"><input id="lod-colors" type="checkbox" /> Colour by LOD</label>
+          <label class="check"><input id="wireframe" type="checkbox" /> Wireframe</label>
           <div id="viewer-stats"></div>
           <div id="viewer-problems"></div>
         </div>
