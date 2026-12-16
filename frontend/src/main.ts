@@ -1,4 +1,5 @@
 import * as maplibregl from 'maplibre-gl';
+import { ESRI_ATTRIBUTION } from './hdImagery';
 import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
@@ -41,6 +42,9 @@ const map = new maplibregl.Map({
   container: 'map',
   style: {
     version: 8,
+    // Sky for the tilted 3D map, same colours as the 3D viewer.
+    sky: { 'sky-color': '#5f93cf', 'horizon-color': '#b9d3ea', 'fog-color': '#b9d3ea',
+           'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.8, 'fog-ground-blend': 0.9 },
     sources: {
       light: {
         type: 'raster', tileSize: 256, maxzoom: 16,
@@ -56,16 +60,43 @@ const map = new maplibregl.Map({
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
         attribution: '© OpenStreetMap contributors · Copernicus Sentinel-2 & DEM (ESA)',
       },
+      // Global elevation (Mapzen/Tilezen terrain tiles on AWS Open Data, no key), for the
+      // elevation overlay and 3D terrain on the map. Two sources, as MapLibre recommends.
+      dem: {
+        type: 'raster-dem', tileSize: 256, maxzoom: 15, encoding: 'terrarium',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        attribution: 'Elevation: Tilezen terrain tiles (AWS Open Data)',
+      },
+      'dem-3d': {
+        type: 'raster-dem', tileSize: 256, maxzoom: 15, encoding: 'terrarium',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+      },
       satellite: {
         type: 'raster', tileSize: 256, maxzoom: 19,
         tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
         attribution: 'Imagery © Esri, Maxar, Earthstar Geographics · Copernicus Sentinel-2 & DEM (ESA)',
       },
     },
-    layers: [...BASEMAPS.map(([id]) => id), 'light-labels'].map((id) => ({
-      id, type: 'raster' as const, source: id,
-      layout: { visibility: id.startsWith('light') ? 'visible' as const : 'none' as const },
-    })),
+    layers: [
+      ...[...BASEMAPS.map(([id]) => id), 'light-labels'].map((id) => ({
+        id, type: 'raster' as const, source: id,
+        layout: { visibility: id.startsWith('light') ? 'visible' as const : 'none' as const },
+      })),
+      // Elevation overlay (off by default): hypsometric colours plus hillshade. Sea (0 m) stays clear.
+      {
+        id: 'elev-relief', type: 'color-relief' as const, source: 'dem', layout: { visibility: 'none' as const },
+        paint: {
+          'color-relief-opacity': 0.5,
+          'color-relief-color': ['interpolate', ['linear'], ['elevation'],
+            0, 'rgba(0,0,0,0)', 1, '#1a9850', 200, '#91cf60', 500, '#d9ef8b', 900, '#fee08b',
+            1300, '#fc8d59', 1800, '#d73027', 2400, '#f7f7f7'],
+        },
+      },
+      {
+        id: 'elev-hillshade', type: 'hillshade' as const, source: 'dem', layout: { visibility: 'none' as const },
+        paint: { 'hillshade-exaggeration': 0.55, 'hillshade-shadow-color': '#1f2937', 'hillshade-highlight-color': '#ffffff' },
+      },
+    ],
   },
   center: [12, 63],
   zoom: 3.5,
@@ -87,6 +118,28 @@ map.addControl({
       };
       el.appendChild(b);
     }
+    const sep = document.createElement('span');
+    sep.className = 'sep';
+    el.appendChild(sep);
+    const elev = document.createElement('button');
+    elev.textContent = 'Elevation';
+    elev.title = 'Colour relief and hillshade (global 30 m-ish terrain tiles)';
+    elev.onclick = () => {
+      const on = !elev.classList.contains('on');
+      elev.classList.toggle('on', on);
+      for (const id of ['elev-relief', 'elev-hillshade']) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+      $('elev-legend').hidden = !on;
+    };
+    const terrain = document.createElement('button');
+    terrain.textContent = '3D';
+    terrain.title = 'Tilt the map over 3D terrain (right-drag or Ctrl+drag to rotate and tilt)';
+    terrain.onclick = () => {
+      const on = !terrain.classList.contains('on');
+      terrain.classList.toggle('on', on);
+      map.setTerrain(on ? { source: 'dem-3d', exaggeration: 1.5 } : null);
+      map.easeTo({ pitch: on ? 60 : 0, duration: 800 });
+    };
+    el.append(elev, terrain);
     return el;
   },
   onRemove() {},
@@ -368,6 +421,31 @@ $('btn-3d').onclick = () => guard(async () => {
   const problems = await viewer.load(acq.key, elevKey(), builtSelection(),
     (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
   $('viewer-problems').textContent = problems.join('\n');
+  await applyImagery();
+});
+
+// Imagery in the 3D view: Sentinel-2 (built, downloadable) or streamed high-res (view only).
+let hdWanted = false;
+async function applyImagery() {
+  document.querySelectorAll<HTMLButtonElement>('#imagery-seg button')
+    .forEach((b) => b.classList.toggle('on', (b.dataset.hd === '1') === hdWanted));
+  $('viewer-attrib').hidden = !hdWanted;
+  $('viewer-attrib').textContent = ESRI_ATTRIBUTION;
+  const note = $('imagery-note');
+  if (!viewer) return;
+  if (!hdWanted) {
+    note.textContent = 'Your built imagery: all bands, chosen date, in downloads.';
+    await viewer.setHdImagery(false, () => {});
+    return;
+  }
+  note.textContent = 'Loading high-res imagery…';
+  await viewer.setHdImagery(true, (d, t) => (note.textContent = `Loading high-res imagery… ${Math.min(99, Math.round((100 * d) / t))}%`));
+  const r = viewer.hdResolution;
+  const res = !r ? '?' : r[0].toFixed(1) === r[1].toFixed(1) ? r[0].toFixed(1) : `${r[0].toFixed(1)}–${r[1].toFixed(1)}`;
+  note.textContent = `${res} m per pixel (fewer tiles open = sharper). Photo dates vary. View only: not saved or exported.`;
+}
+document.querySelectorAll<HTMLButtonElement>('#imagery-seg button').forEach((b) => {
+  b.onclick = () => guard(async () => { hdWanted = b.dataset.hd === '1'; await applyImagery(); });
 });
 $('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
 $<HTMLInputElement>('exag').oninput = (e) => {

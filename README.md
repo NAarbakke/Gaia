@@ -51,6 +51,12 @@ Open http://localhost:5173.
   filled from Copernicus. © Kartverket, CC BY 4.0.
 - Country borders: Natural Earth 1:50m.
 - Basemaps: Esri Light Gray Canvas (default) and World Imagery, or OpenStreetMap. Switch in the top-left of the map. Fine for personal use; attribution is shown on the map.
+- Map elevation overlay and 3D map terrain: Tilezen/Mapzen terrain tiles (AWS Open Data, no key),
+  toggled with **Elevation** and **3D** at the top-left of the map.
+- High-res imagery in the 3D view: Esri World Imagery, streamed in the browser when you pick
+  **High-res (Esri)**. About 2.4 m per pixel with 1–2 tiles open, coarser with more. View only:
+  it is not saved to disk or included in downloads or QGIS exports (Esri's terms do not allow
+  keeping copies). Photo dates vary and are not the Sentinel-2 scene date.
 
 ## Elevation sources and resolution
 

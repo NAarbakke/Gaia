@@ -19,6 +19,8 @@ export interface TerrainUniforms {
   detail: THREE.IUniform<number>;
   brightness: THREE.IUniform<number>;
   saturation: THREE.IUniform<number>;
+  /** 1 = high-resolution imagery (where a tile has it loaded), 0 = Sentinel-2. */
+  useHd: THREE.IUniform<number>;
 }
 
 /** Uniforms shared by every chunk, so one slider change updates the whole terrain. */
@@ -32,6 +34,7 @@ export function sharedUniforms(): TerrainUniforms {
     detail: { value: 0.5 },
     brightness: { value: 1.0 },
     saturation: { value: 1.0 },
+    useHd: { value: 0 },
   } as TerrainUniforms;
 }
 
@@ -62,7 +65,11 @@ const fragmentShader = /* glsl */ `
   uniform sampler2D map;
   uniform sampler2D normalMap;
   uniform vec3 sunDir;
-  uniform float exag, shade, ambient, detail, brightness, saturation;
+  uniform float exag, shade, ambient, detail, brightness, saturation, useHd;
+  uniform sampler2D hdMap;
+  uniform float hdReady;
+  uniform vec3 hdNorm;            // cx, cz, scale
+  uniform vec3 hdU0, hdU1, hdV0, hdV1; // quadratic coefficients: [1, X, Z], [X², XZ, Z²]
   uniform vec3 tint;
   varying vec2 vUv;
   varying vec3 vWorld;
@@ -80,7 +87,14 @@ const fragmentShader = /* glsl */ `
   }
 
   void main() {
-    vec3 col = texture2D(map, vUv).rgb;
+    vec3 col;
+    if (useHd * hdReady > 0.5) {
+      vec2 P = (vWorld.xz - hdNorm.xy) / hdNorm.z;
+      vec3 b0 = vec3(1.0, P.x, P.y), b1 = vec3(P.x * P.x, P.x * P.y, P.y * P.y);
+      col = texture2D(hdMap, vec2(dot(hdU0, b0) + dot(hdU1, b1), dot(hdV0, b0) + dot(hdV1, b1))).rgb;
+    } else {
+      col = texture2D(map, vUv).rgb;
+    }
 
     // Normal map: R = east, G = north, B = up. Apply vertical exaggeration to the slopes.
     vec3 n = texture2D(normalMap, vUv).rgb * 2.0 - 1.0;
@@ -113,7 +127,12 @@ const fragmentShader = /* glsl */ `
 
 export function terrainMaterial(shared: TerrainUniforms, map: THREE.Texture, normalMap: THREE.Texture) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...shared, map: { value: map }, normalMap: { value: normalMap }, tint: { value: new THREE.Color(1, 1, 1) } },
+    uniforms: {
+      ...shared, map: { value: map }, normalMap: { value: normalMap }, tint: { value: new THREE.Color(1, 1, 1) },
+      hdMap: { value: null }, hdReady: { value: 0 }, hdNorm: { value: new THREE.Vector3(0, 0, 1) },
+      hdU0: { value: new THREE.Vector3() }, hdU1: { value: new THREE.Vector3() },
+      hdV0: { value: new THREE.Vector3() }, hdV1: { value: new THREE.Vector3() },
+    },
     vertexShader,
     fragmentShader,
     fog: true,

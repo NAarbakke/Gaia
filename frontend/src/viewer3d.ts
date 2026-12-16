@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { setSun, sharedUniforms, terrainMaterial, type TerrainUniforms } from './terrainMaterial';
+import { loadHdTexture, type HdTexture } from './hdImagery';
 
 interface TileMeta {
   tile_id: string; epsg: number; bounds: [number, number, number, number];
@@ -69,6 +70,20 @@ class TerrainTile {
   readonly group = new THREE.Group();
   readonly chunks: Chunk[] = [];
   readonly chunkSize: number;
+  hd?: HdTexture;
+  hdLoading?: Promise<void>;
+
+  setHd(hd: HdTexture) {
+    this.hd = hd;
+    for (const c of this.chunks) {
+      const u = c.material.uniforms;
+      u.hdMap.value = hd.texture;
+      u.hdNorm.value.copy(hd.norm);
+      u.hdU0.value.set(hd.cu[0], hd.cu[1], hd.cu[2]); u.hdU1.value.set(hd.cu[3], hd.cu[4], hd.cu[5]);
+      u.hdV0.value.set(hd.cv[0], hd.cv[1], hd.cv[2]); u.hdV1.value.set(hd.cv[3], hd.cv[4], hd.cv[5]);
+      u.hdReady.value = 1;
+    }
+  }
 
   constructor(readonly meta: TileMeta, private readonly heights: Float32Array,
               readonly texture: THREE.Texture, readonly normalMap: THREE.Texture,
@@ -149,6 +164,7 @@ class TerrainTile {
     this.chunks.forEach((c) => c.dispose());
     this.texture.dispose();
     this.normalMap.dispose();
+    this.hd?.texture.dispose();
   }
 }
 
@@ -205,6 +221,38 @@ export class TerrainViewer {
     }
   }
 
+  private origin: [number, number] = [0, 0];
+
+  /**
+   * Switch between Sentinel-2 and high-resolution imagery (Esri World Imagery, streamed,
+   * view only). High-res mosaics are loaded once per tile: up to 8192 px per tile for 1-2
+   * tiles, 4096 for up to 6, 2048 beyond that (GPU memory).
+   */
+  async setHdImagery(on: boolean, onProgress: (done: number, total: number) => void) {
+    this.uniforms.useHd.value = on ? 1 : 0;
+    if (!on) return;
+    // GPU memory budget: ~64-256 MB per tile mosaic, fewer pixels when more tiles are open.
+    const n = this.tiles.length;
+    const maxPx = Math.min(this.renderer.capabilities.maxTextureSize, n <= 2 ? 8192 : n <= 6 ? 4096 : 2048);
+    const aniso = this.renderer.capabilities.getMaxAnisotropy();
+    const progress = { done: 0, total: 0 };
+    const tick = () => onProgress(progress.done, progress.total);
+    await Promise.all(this.tiles.map((t) => {
+      if (!t.hd && !t.hdLoading) {
+        t.hdLoading = loadHdTexture(t.meta.epsg, t.meta.bounds, this.origin, maxPx, aniso, progress, tick)
+          .then((hd) => t.setHd(hd))
+          .finally(() => (t.hdLoading = undefined));
+      }
+      return t.hdLoading;
+    }));
+  }
+
+  /** Ground pixel size (m) range of the loaded high-res imagery. */
+  get hdResolution(): [number, number] | null {
+    const m = this.tiles.flatMap((t) => (t.hd ? [t.hd.mpp] : []));
+    return m.length ? [Math.min(...m), Math.max(...m)] : null;
+  }
+
   set exaggeration(v: number) { this.terrain.scale.y = v; this.uniforms.exag.value = v; }
 
   setSun(azimuthDeg: number, elevationDeg: number) { setSun(this.uniforms, azimuthDeg, elevationDeg); }
@@ -238,6 +286,7 @@ export class TerrainViewer {
     const xs = metas.flatMap((m) => [m.bounds[0], m.bounds[2]]), ys = metas.flatMap((m) => [m.bounds[1], m.bounds[3]]);
     const origin: [number, number] = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
     this.extent = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    this.origin = origin;
 
     const loader = new THREE.TextureLoader();
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();

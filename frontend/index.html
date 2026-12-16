@@ -89,6 +89,7 @@
         <span><i style="background:#ffffff"></i>Tile</span>
         <span><i style="background:#2563eb"></i>Selected</span>
         <span><i style="background:#16a34a"></i>Built</span>
+        <span id="elev-legend" hidden><i class="ramp"></i><small>0</small><small>2000 m</small></span>
       </div>
       <div id="profile-panel" hidden>
         <div class="panel-head">
@@ -108,6 +109,12 @@
           <label class="slider">Sun direction <input id="sun-az" type="range" min="0" max="360" step="5" value="225" /> <span id="sun-az-v">225°</span></label>
           <label class="slider">Sun height <input id="sun-el" type="range" min="5" max="85" step="1" value="35" /> <span id="sun-el-v">35°</span></label>
           <label class="slider">Relief shading <input id="shade" type="range" min="0" max="1" step="0.05" value="0.7" /> <span id="shade-v">0.7</span></label>
+          <h3>Imagery</h3>
+          <div class="seg" id="imagery-seg">
+            <button data-hd="0" class="on">Sentinel-2 (10 m)</button>
+            <button data-hd="1">High-res (Esri)</button>
+          </div>
+          <div id="imagery-note" class="hint"></div>
           <h3>Colour</h3>
           <label class="slider">Brightness <input id="brightness" type="range" min="0.5" max="2" step="0.05" value="1" /> <span id="brightness-v">1</span></label>
           <label class="slider">Saturation <input id="saturation" type="range" min="0" max="2" step="0.05" value="1" /> <span id="saturation-v">1</span></label>
@@ -117,6 +124,7 @@
           <div id="viewer-stats"></div>
           <div id="viewer-problems"></div>
         </div>
+        <div id="viewer-attrib" hidden></div>
       </div>
     </main>
     <script type="module" src="/src/main.ts"></script>
