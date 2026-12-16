@@ -1,0 +1,41 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, sans-serif; color: #1d232a; }
+body { display: flex; }
+
+#sidebar { width: 330px; height: 100%; overflow-y: auto; padding: 12px 14px; background: #f6f7f9; border-right: 1px solid #d8dde3; }
+#sidebar h1 { margin: 0 0 8px; font-size: 20px; }
+#sidebar h2 { margin: 0 0 6px; font-size: 14px; }
+section { padding: 10px 0; border-top: 1px solid #dfe3e8; }
+.hint { margin: 0 0 6px; color: #5b6570; font-size: 12px; }
+.value { margin: 6px 0; color: #2a3a4a; font-weight: 500; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; }
+label { display: block; margin: 6px 0; }
+input[type=number], input[type=date] { width: 100%; padding: 4px; }
+.row label { flex: 1; }
+button { display: block; width: 100%; margin: 6px 0; padding: 6px 8px; border: 1px solid #b8c1cb; border-radius: 4px; background: #fff; cursor: pointer; }
+button:hover:not(:disabled) { background: #eaf1fb; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.active { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+#status { margin-top: 8px; min-height: 18px; color: #9a3412; white-space: pre-wrap; }
+
+#scenes { max-height: 320px; overflow-y: auto; }
+.scene { display: flex; gap: 8px; padding: 5px; margin: 4px 0; border: 1px solid #d8dde3; border-radius: 4px; background: #fff; cursor: pointer; }
+.scene:hover { background: #eef4fc; }
+.scene.chosen { border-color: #1f6feb; background: #e3eefd; }
+.scene img { width: 56px; height: 56px; object-fit: cover; background: #ccc; }
+.scene .meta { font-size: 12px; }
+
+main { position: relative; flex: 1; height: 100%; }
+#map { position: absolute; inset: 0; }
+#box { position: absolute; border: 2px dashed #1f6feb; background: rgba(31, 111, 235, 0.1); pointer-events: none; z-index: 5; }
+
+#profile-panel { position: absolute; left: 10px; right: 10px; bottom: 10px; height: 230px; padding: 6px 10px; background: rgba(255, 255, 255, 0.96); border: 1px solid #c7ced6; border-radius: 6px; z-index: 6; }
+#profile-chart { height: 190px; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; }
+.panel-head button { width: auto; margin: 0; padding: 2px 8px; }
+
+#viewer { position: absolute; inset: 0; z-index: 10; background: #b9d3ea; }
+#viewer canvas { display: block; }
+#viewer-ui { position: absolute; top: 10px; left: 10px; width: 250px; padding: 8px 10px; background: rgba(255, 255, 255, 0.92); border-radius: 6px; z-index: 1; }
+#viewer-ui input[type=range] { width: 120px; vertical-align: middle; }
+#viewer-stats { font: 11px/1.4 ui-monospace, monospace; white-space: pre; margin-top: 6px; }

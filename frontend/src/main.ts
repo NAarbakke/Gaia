@@ -1,0 +1,373 @@
+import * as maplibregl from 'maplibre-gl';
+import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import './style.css';
+import { api, type Acquisition, type FC, type Geometry, type GridResp, type Profile } from './api';
+import { destroyProfileChart, showProfileChart } from './profile';
+import { TerrainViewer } from './viewer3d';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const EMPTY: FC = { type: 'FeatureCollection', features: [] };
+
+// ---------- state ----------
+let region: { name: string; geometry: Geometry } | null = null;
+let grid: GridResp | null = null;
+const selected = new Set<string>();
+let built = new Set<string>();
+let acq: Acquisition | null = null;
+let mode: 'idle' | 'rect' | 'profile' = 'idle';
+let profilePts: [number, number][] = [];
+let profile: Profile | null = null;
+let viewer: TerrainViewer | null = null;
+let countries: FC = EMPTY;
+
+const status = (msg = '') => ($('status').textContent = msg);
+async function guard(fn: () => Promise<void>) {
+  try { status(''); await fn(); } catch (e) { status(String((e as Error).message ?? e)); }
+}
+
+// ---------- map ----------
+const map = new maplibregl.Map({
+  container: 'map',
+  style: {
+    version: 8,
+    sources: {
+      osm: {
+        type: 'raster', tileSize: 256, maxzoom: 19,
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        attribution: '© OpenStreetMap contributors · Copernicus Sentinel-2 & DEM (ESA)',
+      },
+    },
+    layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+  },
+  center: [12, 63],
+  zoom: 3.5,
+  boxZoom: false,
+});
+map.addControl(new maplibregl.NavigationControl(), 'top-right');
+map.addControl(new maplibregl.ScaleControl(), 'bottom-right');
+
+const src = (id: string) => map.getSource(id) as GeoJSONSource;
+
+map.on('load', async () => {
+  for (const id of ['countries', 'region', 'footprint', 'rect', 'profile', 'profile-pt']) {
+    map.addSource(id, { type: 'geojson', data: EMPTY });
+  }
+  map.addSource('grid', { type: 'geojson', data: EMPTY, promoteId: 'id' });
+
+  map.addLayer({ id: 'countries-fill', type: 'fill', source: 'countries', paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
+  map.addLayer({ id: 'countries-line', type: 'line', source: 'countries', paint: { 'line-color': '#556', 'line-width': 0.5, 'line-opacity': 0.5 } });
+  map.addLayer({ id: 'region-line', type: 'line', source: 'region', paint: { 'line-color': '#1f6feb', 'line-width': 2 } });
+  map.addLayer({
+    id: 'grid-fill', type: 'fill', source: 'grid',
+    paint: {
+      'fill-color': ['case', ['boolean', ['feature-state', 'selected'], false], '#1f6feb',
+                     ['boolean', ['feature-state', 'built'], false], '#16a34a', '#ffffff'],
+      'fill-opacity': ['case', ['boolean', ['feature-state', 'selected'], false], 0.45,
+                       ['boolean', ['feature-state', 'built'], false], 0.35, 0.05],
+    },
+  });
+  map.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': '#1e3a5f', 'line-width': 0.6, 'line-opacity': 0.7 } });
+  map.addLayer({ id: 'footprint-line', type: 'line', source: 'footprint', paint: { 'line-color': '#ea580c', 'line-width': 2, 'line-dasharray': [2, 2] } });
+  map.addLayer({ id: 'rect-fill', type: 'fill', source: 'rect', paint: { 'fill-color': '#1f6feb', 'fill-opacity': 0.15 } });
+  map.addLayer({ id: 'profile-line', type: 'line', source: 'profile', paint: { 'line-color': '#dc2626', 'line-width': 3 } });
+  map.addLayer({ id: 'profile-pt', type: 'circle', source: 'profile-pt', paint: { 'circle-radius': 6, 'circle-color': '#dc2626', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+
+  await guard(async () => {
+    status('Loading country borders…');
+    countries = await api.countries();
+    src('countries').setData(countries);
+    status('');
+  });
+});
+
+// ---------- region ----------
+function setRegion(name: string, geometry: Geometry) {
+  region = { name, geometry };
+  src('region').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry }] });
+  $('region-name').textContent = name;
+  $<HTMLButtonElement>('btn-grid').disabled = false;
+}
+
+$('btn-grid').onclick = () => guard(async () => {
+  if (!region) return;
+  status('Making grid…');
+  grid = await api.grid(region.geometry, Number($<HTMLInputElement>('tile-km').value));
+  selected.clear();
+  src('grid').setData(grid.geojson);
+  $('grid-info').textContent = `${grid.count} tiles of ${grid.tile_size_m / 1000} km · EPSG:${grid.epsg}`;
+  $<HTMLButtonElement>('btn-scenes').disabled = false;
+  await refreshBuilt();
+  updateSelectionUi();
+  status('');
+});
+
+// ---------- selection ----------
+function setSelected(id: string, on: boolean) {
+  if (on) selected.add(id); else selected.delete(id);
+  map.setFeatureState({ source: 'grid', id }, { selected: on });
+}
+
+function updateSelectionUi() {
+  const n = selected.size;
+  const nBuilt = [...selected].filter((id) => built.has(id)).length;
+  $('sel-info').textContent = `${n} selected` + (acq ? ` · ${nBuilt} built for this scene` : '');
+  $<HTMLButtonElement>('btn-build').disabled = !acq || n === 0;
+  $<HTMLButtonElement>('btn-3d').disabled = nBuilt === 0;
+  $<HTMLButtonElement>('btn-qgis').disabled = nBuilt === 0;
+  $<HTMLButtonElement>('btn-download').disabled = !(n === 1 && nBuilt === 1);
+}
+
+$('btn-clear').onclick = () => {
+  [...selected].forEach((id) => setSelected(id, false));
+  updateSelectionUi();
+};
+
+async function refreshBuilt() {
+  if (!grid) return;
+  built.forEach((id) => map.setFeatureState({ source: 'grid', id }, { built: false }));
+  built = new Set(acq ? (await api.built(acq.key)).built : []);
+  built.forEach((id) => map.setFeatureState({ source: 'grid', id }, { built: true }));
+  updateSelectionUi();
+}
+
+function selectionBbox(): number[] | null {
+  const feats = grid?.geojson.features.filter((f) => selected.has(f.properties.id)) ?? [];
+  const coords = (feats.length ? feats.map((f) => f.geometry) : region ? [region.geometry] : [])
+    .flatMap((g) => JSON.stringify(g.coordinates).match(/-?\d+\.?\d*,-?\d+\.?\d*/g) ?? [])
+    .map((s) => s.split(',').map(Number));
+  if (!coords.length) return null;
+  const lons = coords.map((c) => c[0]), lats = coords.map((c) => c[1]);
+  return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
+}
+
+// ---------- map interaction ----------
+map.on('click', (e: MapMouseEvent) => {
+  if (mode === 'profile') {
+    profilePts.push([e.lngLat.lng, e.lngLat.lat]);
+    drawProfileLine();
+    return;
+  }
+  if (mode !== 'idle') return;
+  const tile = map.queryRenderedFeatures(e.point, { layers: ['grid-fill'] })[0];
+  if (tile) {
+    const id = tile.properties.id as string;
+    setSelected(id, e.originalEvent.altKey ? false : !selected.has(id));
+    updateSelectionUi();
+    return;
+  }
+  const country = map.queryRenderedFeatures(e.point, { layers: ['countries-fill'] })[0];
+  if (country) {
+    // Use the full-resolution source geometry, not the clipped render tile.
+    const name = country.properties.name as string;
+    const f = countries.features.find((x) => x.properties.name === name);
+    setRegion(name, (f?.geometry ?? country.geometry) as Geometry);
+  }
+});
+
+// Shift-drag box selection, and rectangle drawing.
+const boxEl = $('box');
+let dragStart: maplibregl.Point | null = null;
+let dragStartLngLat: maplibregl.LngLat | null = null;
+const canvas = map.getCanvasContainer();
+
+canvas.addEventListener('mousedown', (ev) => {
+  if (!(ev.shiftKey || mode === 'rect') || ev.button !== 0) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  map.dragPan.disable();
+  const r = canvas.getBoundingClientRect();
+  dragStart = new maplibregl.Point(ev.clientX - r.left, ev.clientY - r.top);
+  dragStartLngLat = map.unproject(dragStart);
+}, true);
+
+window.addEventListener('mousemove', (ev) => {
+  if (!dragStart) return;
+  const r = canvas.getBoundingClientRect();
+  const p = new maplibregl.Point(ev.clientX - r.left, ev.clientY - r.top);
+  Object.assign(boxEl.style, {
+    left: `${Math.min(p.x, dragStart.x)}px`, top: `${Math.min(p.y, dragStart.y)}px`,
+    width: `${Math.abs(p.x - dragStart.x)}px`, height: `${Math.abs(p.y - dragStart.y)}px`,
+  });
+  boxEl.hidden = false;
+});
+
+window.addEventListener('mouseup', (ev) => {
+  if (!dragStart) return;
+  const r = canvas.getBoundingClientRect();
+  const end = new maplibregl.Point(ev.clientX - r.left, ev.clientY - r.top);
+  const start = dragStart;
+  dragStart = null;
+  boxEl.hidden = true;
+  map.dragPan.enable();
+  if (Math.abs(end.x - start.x) < 4 && Math.abs(end.y - start.y) < 4) return;
+
+  if (mode === 'rect') {
+    const a = dragStartLngLat!, b = map.unproject(end);
+    const [w, e] = [Math.min(a.lng, b.lng), Math.max(a.lng, b.lng)];
+    const [s, n] = [Math.min(a.lat, b.lat), Math.max(a.lat, b.lat)];
+    const geometry = { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] };
+    src('rect').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry }] });
+    setRegion(`Rectangle ${w.toFixed(2)}, ${s.toFixed(2)} → ${e.toFixed(2)}, ${n.toFixed(2)}`, geometry);
+    setMode('idle');
+  } else {
+    for (const f of map.queryRenderedFeatures([start, end], { layers: ['grid-fill'] })) {
+      setSelected(f.properties.id as string, !ev.altKey);
+    }
+    updateSelectionUi();
+  }
+});
+
+function setMode(m: typeof mode) {
+  mode = m;
+  $('btn-rect').classList.toggle('active', m === 'rect');
+  $('btn-profile').classList.toggle('active', m === 'profile');
+  $('btn-profile').textContent = m === 'profile' ? 'Finish profile (or double-click)' : 'Draw profile';
+  map.getCanvas().style.cursor = m === 'idle' ? '' : 'crosshair';
+  if (m === 'profile') map.doubleClickZoom.disable(); else map.doubleClickZoom.enable();
+}
+
+$('btn-rect').onclick = () => setMode(mode === 'rect' ? 'idle' : 'rect');
+
+// ---------- scenes ----------
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+$<HTMLInputElement>('date-to').value = iso(new Date());
+$<HTMLInputElement>('date-from').value = iso(new Date(Date.now() - 120 * 864e5));
+
+$('btn-scenes').onclick = () => guard(async () => {
+  const bbox = selectionBbox();
+  if (!bbox) throw new Error('Select an area or tiles first');
+  status('Searching Sentinel-2 scenes…');
+  const list = await api.scenes(bbox, $<HTMLInputElement>('date-from').value,
+    $<HTMLInputElement>('date-to').value, Number($<HTMLInputElement>('max-cloud').value));
+  const box = $('scenes');
+  box.innerHTML = list.length ? '' : '<p class="hint">No scenes found. Widen the dates or raise max cloud.</p>';
+  for (const a of list) {
+    const el = document.createElement('div');
+    el.className = 'scene' + (acq?.key === a.key ? ' chosen' : '');
+    el.innerHTML = `<img loading="lazy" src="${a.thumbnail ?? ''}" alt="">
+      <div class="meta"><b>${a.date}</b> · ${a.platform.replace('sentinel-', 'S')}<br>
+      cloud ${a.cloud}% · covers ${a.coverage}%<br>${a.items.length} granule(s)</div>`;
+    el.onclick = () => guard(async () => {
+      acq = a;
+      box.querySelectorAll('.scene').forEach((s) => s.classList.remove('chosen'));
+      el.classList.add('chosen');
+      src('footprint').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: a.footprint }] });
+      $('acq-info').textContent = `Scene ${a.date} (${a.platform})`;
+      await refreshBuilt();
+    });
+    box.appendChild(el);
+  }
+  status(`${list.length} acquisitions. "Cloud" is for the whole 110 km granule; check the thumbnail.`);
+});
+
+// ---------- build ----------
+$('btn-build').onclick = () => guard(async () => {
+  if (!acq) return;
+  const ids = [...selected];
+  const { job_id } = await api.build(acq.key, ids);
+  const info = $('build-info');
+  for (;;) {
+    const j = await api.job(job_id);
+    info.textContent = `Built ${j.done}/${j.total}` + (j.failed ? ` · ${j.failed} failed` : '');
+    for (const [id, s] of Object.entries(j.tiles)) {
+      if (s === 'done' && !built.has(id)) { built.add(id); map.setFeatureState({ source: 'grid', id }, { built: true }); }
+    }
+    updateSelectionUi();
+    if (j.finished) {
+      const errs = Object.entries(j.errors);
+      if (errs.length) status(errs.map(([id, e]) => `${id}: ${e}`).join('\n'));
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+});
+
+const builtSelection = () => [...selected].filter((id) => built.has(id));
+
+$('btn-download').onclick = () => {
+  const [id] = builtSelection();
+  if (id && acq) location.href = `/api/tiles/${id}/${acq.key}/download`;
+};
+
+$('btn-qgis').onclick = () => guard(async () => {
+  if (!acq) return;
+  status('Stitching tiles for QGIS…');
+  await api.exportQgis(acq.key, builtSelection());
+  status('Export downloaded. Open gaia.qgs; see README.txt inside for the 3D view.');
+});
+
+// ---------- 3D ----------
+$('btn-3d').onclick = () => guard(async () => {
+  if (!acq) return;
+  $('viewer').hidden = false;
+  viewer ??= new TerrainViewer($('viewer'), $('viewer-stats'));
+  viewer.exaggeration = Number($<HTMLInputElement>('exag').value);
+  viewer.lodBias = Number($<HTMLInputElement>('lod-bias').value);
+  await viewer.load(acq.key, builtSelection(), (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
+});
+$('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
+$<HTMLInputElement>('exag').oninput = (e) => {
+  const v = Number((e.target as HTMLInputElement).value);
+  if (viewer) viewer.exaggeration = v;
+  $('exag-v').textContent = `${v}×`;
+};
+$<HTMLInputElement>('lod-bias').oninput = (e) => {
+  const v = Number((e.target as HTMLInputElement).value);
+  if (viewer) viewer.lodBias = v;
+  $('lod-bias-v').textContent = `${v}×`;
+};
+$<HTMLInputElement>('lod-colors').onchange = (e) => { if (viewer) viewer.lodColors = (e.target as HTMLInputElement).checked; };
+$<HTMLInputElement>('wireframe').onchange = (e) => { if (viewer) viewer.wireframe = (e.target as HTMLInputElement).checked; };
+
+// ---------- profile ----------
+function drawProfileLine() {
+  src('profile').setData({
+    type: 'FeatureCollection',
+    features: profilePts.length > 1 ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: profilePts } }] : [],
+  });
+  src('profile-pt').setData({
+    type: 'FeatureCollection',
+    features: profilePts.map((c) => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: c } })),
+  });
+}
+
+async function finishProfile() {
+  setMode('idle');
+  if (profilePts.length < 2) { profilePts = []; drawProfileLine(); return; }
+  await guard(async () => {
+    status('Sampling elevation…');
+    profile = await api.profile(profilePts);
+    $('profile-panel').hidden = false;
+    $('profile-stats').textContent =
+      `Length ${(profile.length / 1000).toFixed(2)} km · min ${profile.min} m · max ${profile.max} m · ` +
+      `ascent ${profile.ascent} m · descent ${profile.descent} m`;
+    showProfileChart($('profile-chart'), profile, (i) => {
+      src('profile-pt').setData({
+        type: 'FeatureCollection',
+        features: i == null || !profile ? [] : [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [profile.lon[i], profile.lat[i]] } }],
+      });
+    });
+    status('');
+  });
+}
+
+$('btn-profile').onclick = () => {
+  if (mode === 'profile') { void finishProfile(); return; }
+  profilePts = [];
+  drawProfileLine();
+  setMode('profile');
+};
+map.on('dblclick', (e) => {
+  if (mode !== 'profile') return;
+  e.preventDefault();
+  // A double-click also fires two clicks; drop the duplicate point it added.
+  if (profilePts.length > 2) profilePts.pop();
+  void finishProfile();
+});
+$('btn-profile-close').onclick = () => {
+  $('profile-panel').hidden = true;
+  destroyProfileChart();
+  profilePts = [];
+  drawProfileLine();
+};

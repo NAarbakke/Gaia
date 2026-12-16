@@ -1,13 +1,12 @@
 {
-  "name": "frontend",
+  "name": "gaia-frontend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
   },
-  "keywords": [],
-  "type": "commonjs",
+  "type": "module",
   "dependencies": {
     "maplibre-gl": "^6.22.0",
     "three": "^0.187.0",
@@ -17,5 +16,6 @@
     "@types/three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
-  }
+  },
+  "private": true
 }
