@@ -80,6 +80,7 @@ button.active { background: var(--accent-soft); border-color: var(--accent); col
 .scene.chosen { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
 .scene img { width: 56px; height: 56px; border-radius: 6px; object-fit: cover; background: #dde3ea; }
 .scene .meta { font-size: 12px; color: var(--muted); }
+button.scene { width: 100%; text-align: left; font-weight: 400; line-height: 1.45; }
 .scene .meta b { color: var(--text); font-size: 12.5px; }
 
 /* ---------- map ---------- */
@@ -124,6 +125,7 @@ main { position: relative; flex: 1; height: 100%; }
 .seg button.on { background: #fff; color: var(--text); box-shadow: var(--shadow); }
 #viewer-ui .hint { margin: 2px 0 0; font-size: 11px; }
 #viewer-attrib { position: absolute; right: 8px; bottom: 6px; padding: 2px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.75); font-size: 11px; color: #3b4a5c; }
+.legend [hidden] { display: none; }
 .legend .ramp { width: 70px; border-radius: 3px; background: linear-gradient(to right, #1a9850, #91cf60 10%, #d9ef8b 25%, #fee08b 45%, #fc8d59 65%, #d73027 90%, #f7f7f7); }
 .legend small { color: var(--muted); font-size: 10.5px; }
 .legend #elev-legend { gap: 4px; }

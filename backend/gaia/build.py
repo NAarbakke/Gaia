@@ -37,6 +37,10 @@ IMAGERY_VERSION = 3  # 2: colour-enhanced texture from reflectance bands; 3: hig
 ELEVATION_VERSION = 2  # 2: normal maps
 
 
+# "Acquisition" key for tiles built without Sentinel-2 imagery (elevation only).
+NO_IMAGERY = "none"
+
+
 # ---------- paths ----------
 def imagery_dir(tid: str, acq: str) -> Path:
     return TILES_DIR / tid / acq
@@ -58,7 +62,7 @@ def _version(path: Path) -> int:
 
 
 def imagery_built(tid: str, acq: str) -> bool:
-    return _version(imagery_dir(tid, acq) / "imagery.json") >= IMAGERY_VERSION
+    return acq == NO_IMAGERY or _version(imagery_dir(tid, acq) / "imagery.json") >= IMAGERY_VERSION
 
 
 def elevation_built(tid: str, key: str) -> bool:

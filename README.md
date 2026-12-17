@@ -27,7 +27,8 @@ Open http://localhost:5173.
 2. **Tile grid**: choose a tile size (km) and click *Make tile grid*. One UTM zone is used
    for the whole area (picked from its centre), so all tiles share one grid and stitch exactly.
 3. **Select tiles**: click, Shift + drag to box-select, Alt + click to deselect.
-4. **Scene**: pick dates and a max cloud %, *Search scenes*, click one. An acquisition is
+4. **Imagery**: choose *High-res satellite* (no date, 3D view only: builds just the elevation,
+   so downloads and exports have no imagery), or a Sentinel-2 scene: pick dates and a max cloud %, *Search scenes*, click one. An acquisition is
    everything one satellite captured over the area that day.
 5. **Elevation**: choose a source and resolution in step 4 (see below), then **Build**.
    Imagery takes about 30 s per 10 km tile. Built tiles turn green.
@@ -53,10 +54,10 @@ Open http://localhost:5173.
 - Basemaps: Esri Light Gray Canvas (default) and World Imagery, or OpenStreetMap. Switch in the top-left of the map. Fine for personal use; attribution is shown on the map.
 - Map elevation overlay and 3D map terrain: Tilezen/Mapzen terrain tiles (AWS Open Data, no key),
   toggled with **Elevation** and **3D** at the top-left of the map.
-- High-res imagery in the 3D view: Esri World Imagery, streamed in the browser when you pick
-  **High-res (Esri)**. About 2.4 m per pixel with 1–2 tiles open, coarser with more. View only:
-  it is not saved to disk or included in downloads or QGIS exports (Esri's terms do not allow
-  keeping copies). Photo dates vary and are not the Sentinel-2 scene date.
+- High-res imagery in the 3D view: Esri World Imagery, streamed around the camera as you move
+  (**High-res (Esri)** in the viewer). Down to about 0.15-0.3 m per pixel where Esri has it, with
+  any number of tiles open. View only: it is not saved to disk or included in downloads or QGIS
+  exports (Esri's terms do not allow keeping copies). Photo dates vary.
 
 ## Elevation sources and resolution
 
@@ -98,6 +99,10 @@ Each tile is split into 4×4 to 8×8 chunks (about 256 mesh segments each). Ever
 its distance to the camera: full detail nearby, half as many vertices per edge for each
 doubling of distance. Skirts hide cracks where neighbouring chunks are at different levels.
 Mipmapped textures do the same for imagery.
+
+High-res imagery uses a clipmap (`hdImagery.ts`): one 2048 px window per map zoom level, all
+following the camera, each covering half the ground of the one before at twice the sharpness.
+GPU memory is fixed (about 17 MB per level, 7-8 levels for a few 10 km tiles).
 
 ## Terrain look
 

@@ -11,8 +11,8 @@
  */
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { setSun, sharedUniforms, terrainMaterial, type TerrainUniforms } from './terrainMaterial';
-import { loadHdTexture, type HdTexture } from './hdImagery';
+import { setHdMapping, setSun, sharedUniforms, terrainMaterial, type TerrainUniforms } from './terrainMaterial';
+import { HdImagery } from './hdImagery';
 
 interface TileMeta {
   tile_id: string; epsg: number; bounds: [number, number, number, number];
@@ -27,6 +27,13 @@ const SKY = 0xb9d3ea;
 /** 1x1 "straight up" normal map, used when a tile has none (flat relief shading). */
 function flatNormalMap(): THREE.Texture {
   const t = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+
+/** 1x1 neutral grey, for tiles without built imagery. */
+function plainTexture(): THREE.Texture {
+  const t = new THREE.DataTexture(new Uint8Array([150, 155, 150, 255]), 1, 1);
   t.needsUpdate = true;
   return t;
 }
@@ -70,20 +77,6 @@ class TerrainTile {
   readonly group = new THREE.Group();
   readonly chunks: Chunk[] = [];
   readonly chunkSize: number;
-  hd?: HdTexture;
-  hdLoading?: Promise<void>;
-
-  setHd(hd: HdTexture) {
-    this.hd = hd;
-    for (const c of this.chunks) {
-      const u = c.material.uniforms;
-      u.hdMap.value = hd.texture;
-      u.hdNorm.value.copy(hd.norm);
-      u.hdU0.value.set(hd.cu[0], hd.cu[1], hd.cu[2]); u.hdU1.value.set(hd.cu[3], hd.cu[4], hd.cu[5]);
-      u.hdV0.value.set(hd.cv[0], hd.cv[1], hd.cv[2]); u.hdV1.value.set(hd.cv[3], hd.cv[4], hd.cv[5]);
-      u.hdReady.value = 1;
-    }
-  }
 
   constructor(readonly meta: TileMeta, private readonly heights: Float32Array,
               readonly texture: THREE.Texture, readonly normalMap: THREE.Texture,
@@ -164,7 +157,6 @@ class TerrainTile {
     this.chunks.forEach((c) => c.dispose());
     this.texture.dispose();
     this.normalMap.dispose();
-    this.hd?.texture.dispose();
   }
 }
 
@@ -223,34 +215,35 @@ export class TerrainViewer {
 
   private origin: [number, number] = [0, 0];
 
+  private hd?: HdImagery;
+
   /**
-   * Switch between Sentinel-2 and high-resolution imagery (Esri World Imagery, streamed,
-   * view only). High-res mosaics are loaded once per tile: up to 8192 px per tile for 1-2
-   * tiles, 4096 for up to 6, 2048 beyond that (GPU memory).
+   * Switch between Sentinel-2 and high-resolution imagery (Esri World Imagery, view only),
+   * which then streams in around the camera as it moves.
    */
-  async setHdImagery(on: boolean, onProgress: (done: number, total: number) => void) {
+  setHdImagery(on: boolean) {
     this.uniforms.useHd.value = on ? 1 : 0;
-    if (!on) return;
-    // GPU memory budget: ~64-256 MB per tile mosaic, fewer pixels when more tiles are open.
-    const n = this.tiles.length;
-    const maxPx = Math.min(this.renderer.capabilities.maxTextureSize, n <= 2 ? 8192 : n <= 6 ? 4096 : 2048);
-    const aniso = this.renderer.capabilities.getMaxAnisotropy();
-    const progress = { done: 0, total: 0 };
-    const tick = () => onProgress(progress.done, progress.total);
-    await Promise.all(this.tiles.map((t) => {
-      if (!t.hd && !t.hdLoading) {
-        t.hdLoading = loadHdTexture(t.meta.epsg, t.meta.bounds, this.origin, maxPx, aniso, progress, tick)
-          .then((hd) => t.setHd(hd))
-          .finally(() => (t.hdLoading = undefined));
-      }
-      return t.hdLoading;
-    }));
+    if (!on) { this.hd?.pause(); return; }
+    if (this.hd || !this.tiles.length) return;
+    this.hd = new HdImagery(this.renderer, this.uniforms, this.tiles[0].meta.epsg,
+                            this.tiles.map((t) => t.meta.bounds), this.origin);
+    this.tiles.forEach((t, i) => t.chunks.forEach((c) => setHdMapping(c.material, this.hd!.mappings[i])));
   }
 
-  /** Ground pixel size (m) range of the loaded high-res imagery. */
-  get hdResolution(): [number, number] | null {
-    const m = this.tiles.flatMap((t) => (t.hd ? [t.hd.mpp] : []));
-    return m.length ? [Math.min(...m), Math.max(...m)] : null;
+  /** Loading state of the high-resolution imagery, or null when it is off. */
+  get hdStatus() { return this.uniforms.useHd.value && this.hd ? this.hd.status : null; }
+
+  /** Height of the camera above the ground below it, or null when it is not over a tile. */
+  private heightAboveGround(): number | null {
+    const { x, y, z } = this.camera.position;
+    const e = x + this.origin[0], n = this.origin[1] - z;
+    for (const t of this.tiles) {
+      const [x0, y0, x1, y1] = t.meta.bounds, step = t.meta.step;
+      if (e >= x0 && e < x1 && n > y0 && n <= y1) {
+        return y - t.h(Math.floor((y1 - n) / step), Math.floor((e - x0) / step)) * this.terrain.scale.y;
+      }
+    }
+    return null;
   }
 
   set exaggeration(v: number) { this.terrain.scale.y = v; this.uniforms.exag.value = v; }
@@ -269,8 +262,11 @@ export class TerrainViewer {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Loads tiles; returns problems (tiles skipped, missing normal maps) for the caller to show. */
-  async load(acq: string, elevKey: string, tileIds: string[],
+  /**
+   * Loads tiles. acq: the Sentinel-2 scene, or null for elevation only (plain grey until
+   * high-res imagery is switched on). Returns problems (tiles skipped, missing normal maps) for the caller to show.
+   */
+  async load(acq: string | null, elevKey: string, tileIds: string[],
              onProgress: (done: number, total: number) => void): Promise<string[]> {
     this.clear();
     const problems: string[] = [];
@@ -297,7 +293,7 @@ export class TerrainViewer {
       try {
         [buf, tex] = await Promise.all([
           fetch(`${elev}/heightmap.f32`).then((r) => { if (!r.ok) throw new Error('heightmap'); return r.arrayBuffer(); }),
-          loader.loadAsync(`/files/${m.tile_id}/${acq}/texture.jpg`),
+          acq ? loader.loadAsync(`/files/${m.tile_id}/${acq}/texture.jpg`) : plainTexture(),
         ]);
       } catch {
         problems.push(`${m.tile_id}: missing files, skipped (rebuild it)`);
@@ -329,6 +325,8 @@ export class TerrainViewer {
     return problems;
   }
 
+  private nearest = 0;
+
   private updateLod() {
     const box = new THREE.Box3();
     const scale = this.terrain.scale.y;
@@ -343,9 +341,11 @@ export class TerrainViewer {
         // One level coarser per doubling of distance beyond `ref`.
         const level = d < ref ? 0 : Math.min(c.maxLevel, Math.floor(Math.log2(d / ref)) + 1);
         c.setLevel(level, t.group);
+        c.meshes[level]!.renderOrder = d; // nearest first, so the GPU can skip hidden pixels
         c.material.uniforms.tint.value.setHex(this.lodColors ? LOD_TINTS[Math.min(level, LOD_TINTS.length - 1)] : 0xffffff);
       }
     }
+    this.nearest = nearest;
     // Tight near/far planes keep depth precision without a (slow) logarithmic depth buffer.
     const near = Math.max(1, Math.min(nearest, this.camera.position.distanceTo(this.controls.target)) * 0.1);
     const far = this.camera.position.length() + this.extent * 10;
@@ -362,6 +362,12 @@ export class TerrainViewer {
     this.controls.update();
     this.updateLod();
     this.updateHorizon();
+    if (this.hd && this.uniforms.useHd.value) {
+      // Chunk boxes are coarse, so use the height above ground too when the camera is inside one.
+      const distance = Math.max(this.nearest, 0.5 * (this.heightAboveGround() ?? 0));
+      const pixelAngle = (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / this.renderer.domElement.height;
+      this.hd.update(this.camera, distance, pixelAngle);
+    }
     this.renderer.render(this.scene, this.camera);
 
     this.frames++;
@@ -391,6 +397,8 @@ export class TerrainViewer {
 
   clear() {
     this.stop();
+    this.hd?.dispose();
+    this.hd = undefined;
     this.tiles.forEach((t) => { this.terrain.remove(t.group); t.dispose(); });
     this.tiles = [];
   }

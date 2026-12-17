@@ -6,6 +6,9 @@ export interface Acquisition {
   key: string; date: string; platform: string; items: string[];
   cloud: number; coverage: number; thumbnail: string | null; footprint: Geometry;
 }
+/** "Scene" key for tiles built without Sentinel-2 imagery. Must match backend build.NO_IMAGERY. */
+export const NO_IMAGERY = 'none';
+
 export interface Job {
   id: string; acq: string; tiles: Record<string, string>; errors: Record<string, string>;
   finished: boolean; done: number; failed: number; total: number;

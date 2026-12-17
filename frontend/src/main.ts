@@ -3,7 +3,7 @@ import { ESRI_ATTRIBUTION } from './hdImagery';
 import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
-import { api, type Acquisition, type ElevationSource, type FC, type Geometry, type GridResp, type Profile } from './api';
+import { api, NO_IMAGERY, type Acquisition, type ElevationSource, type FC, type Geometry, type GridResp, type Profile } from './api';
 import { destroyProfileChart, showProfileChart } from './profile';
 import { TerrainViewer } from './viewer3d';
 
@@ -15,7 +15,9 @@ let region: { name: string; geometry: Geometry } | null = null;
 let grid: GridResp | null = null;
 const selected = new Set<string>();
 let built = new Set<string>();
-let acq: Acquisition | null = null;
+/** The chosen imagery: a Sentinel-2 scene, or { key: NO_IMAGERY } for elevation + streamed high-res only. */
+let acq: Pick<Acquisition, 'key'> | null = null;
+const noScene = () => acq?.key === NO_IMAGERY;
 let mode: 'idle' | 'rect' | 'profile' = 'idle';
 let profilePts: [number, number][] = [];
 let profile: Profile | null = null;
@@ -216,13 +218,13 @@ function setSelected(id: string, on: boolean) {
 function updateSelectionUi() {
   const n = selected.size;
   const nBuilt = [...selected].filter((id) => built.has(id)).length;
-  $('sel-info').textContent = `${n} selected` + (acq ? ` · ${nBuilt} built for this scene` : '');
+  $('sel-info').textContent = `${n} selected` + (acq ? ` · ${nBuilt} built${noScene() ? '' : ' for this scene'}` : '');
   $<HTMLButtonElement>('btn-build').disabled = !acq || n === 0 || nBuilt === n;
   $('next-step').textContent =
     !grid ? 'Next: choose an area and click “Make tile grid” (step 1).'
     : n === 0 ? 'Next: select tiles on the map (step 2).'
-    : !acq ? 'Next: search for scenes and click one (step 3).'
-    : nBuilt < n ? `Next: click “Build selected tiles” (${n - nBuilt} of ${n} not built with this scene + elevation).`
+    : !acq ? 'Next: choose imagery: high-res satellite, or search for a Sentinel-2 scene (step 3).'
+    : nBuilt < n ? `Next: click “Build selected tiles” (${n - nBuilt} of ${n} not built with this ${noScene() ? 'elevation' : 'scene + elevation'}).`
     : '';
   $<HTMLButtonElement>('btn-3d').disabled = nBuilt === 0;
   $<HTMLButtonElement>('btn-qgis').disabled = nBuilt === 0;
@@ -345,6 +347,17 @@ const iso = (d: Date) => d.toISOString().slice(0, 10);
 $<HTMLInputElement>('date-to').value = iso(new Date());
 $<HTMLInputElement>('date-from').value = iso(new Date(Date.now() - 120 * 864e5));
 
+/** Choose a Sentinel-2 scene, or null for high-res satellite without a scene. */
+async function chooseImagery(a: Acquisition | null, el: HTMLElement) {
+  acq = a ?? { key: NO_IMAGERY };
+  document.querySelectorAll('.scene').forEach((s) => s.classList.remove('chosen'));
+  el.classList.add('chosen');
+  src('footprint')?.setData(a ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: a.footprint }] } : EMPTY);
+  $('acq-info').textContent = a ? `Scene ${a.date} (${a.platform})` : 'High-res satellite (no date), elevation only in downloads';
+  await refreshBuilt();
+}
+$('scene-none').onclick = () => guard(() => chooseImagery(null, $('scene-none')));
+
 $('btn-scenes').onclick = () => guard(async () => {
   const bbox = selectionBbox();
   if (!bbox) throw new Error('Select an area or tiles first');
@@ -359,14 +372,7 @@ $('btn-scenes').onclick = () => guard(async () => {
     el.innerHTML = `<img loading="lazy" src="${a.thumbnail ?? ''}" alt="">
       <div class="meta"><b>${a.date}</b> · ${a.platform.replace('sentinel-', 'S')}<br>
       cloud ${a.cloud}% · covers ${a.coverage}%<br>${a.items.length} granule(s)</div>`;
-    el.onclick = () => guard(async () => {
-      acq = a;
-      box.querySelectorAll('.scene').forEach((s) => s.classList.remove('chosen'));
-      el.classList.add('chosen');
-      src('footprint').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: a.footprint }] });
-      $('acq-info').textContent = `Scene ${a.date} (${a.platform})`;
-      await refreshBuilt();
-    });
+    el.onclick = () => guard(() => chooseImagery(a, el));
     box.appendChild(el);
   }
   status(`${list.length} acquisitions. "Cloud" is for the whole 110 km granule; check the thumbnail.`);
@@ -418,34 +424,36 @@ $('btn-3d').onclick = () => guard(async () => {
   viewer.lodBias = Number($<HTMLInputElement>('lod-bias').value);
   sun();
   for (const k of ['shade', 'detail', 'brightness', 'saturation'] as const) viewer.uniforms[k].value = Number($<HTMLInputElement>(k).value);
-  const problems = await viewer.load(acq.key, elevKey(), builtSelection(),
+  const problems = await viewer.load(noScene() ? null : acq.key, elevKey(), builtSelection(),
     (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
   $('viewer-problems').textContent = problems.join('\n');
-  await applyImagery();
+  applyImagery();
 });
 
 // Imagery in the 3D view: Sentinel-2 (built, downloadable) or streamed high-res (view only).
 let hdWanted = false;
-async function applyImagery() {
-  document.querySelectorAll<HTMLButtonElement>('#imagery-seg button')
-    .forEach((b) => b.classList.toggle('on', (b.dataset.hd === '1') === hdWanted));
-  $('viewer-attrib').hidden = !hdWanted;
+function applyImagery() {
+  const hd = hdWanted || noScene();
+  document.querySelectorAll<HTMLButtonElement>('#imagery-seg button').forEach((b) => {
+    b.classList.toggle('on', (b.dataset.hd === '1') === hd);
+    b.disabled = b.dataset.hd === '0' && noScene();
+  });
+  $<HTMLInputElement>('detail').disabled = hd; // synthetic detail is only for the 10 m imagery
+  $('viewer-attrib').hidden = !hd;
   $('viewer-attrib').textContent = ESRI_ATTRIBUTION;
-  const note = $('imagery-note');
-  if (!viewer) return;
-  if (!hdWanted) {
-    note.textContent = 'Your built imagery: all bands, chosen date, in downloads.';
-    await viewer.setHdImagery(false, () => {});
-    return;
-  }
-  note.textContent = 'Loading high-res imagery…';
-  await viewer.setHdImagery(true, (d, t) => (note.textContent = `Loading high-res imagery… ${Math.min(99, Math.round((100 * d) / t))}%`));
-  const r = viewer.hdResolution;
-  const res = !r ? '?' : r[0].toFixed(1) === r[1].toFixed(1) ? r[0].toFixed(1) : `${r[0].toFixed(1)}–${r[1].toFixed(1)}`;
-  note.textContent = `${res} m per pixel (fewer tiles open = sharper). Photo dates vary. View only: not saved or exported.`;
+  viewer?.setHdImagery(hd);
+  imageryNote();
 }
+function imageryNote() {
+  if ($('viewer').hidden) return;
+  const s = viewer?.hdStatus;
+  $('imagery-note').textContent = !s ? 'Your built imagery: all bands, chosen date, in downloads.'
+    : (s.mpp === null ? 'Loading…' : `Sharpest now: ${s.mpp.toFixed(s.mpp < 1 ? 2 : 1)} m per pixel${s.pending ? ', loading more…' : '.'}`)
+      + ' Move closer for more detail. Photo dates vary. View only: not saved or exported.';
+}
+setInterval(imageryNote, 500);
 document.querySelectorAll<HTMLButtonElement>('#imagery-seg button').forEach((b) => {
-  b.onclick = () => guard(async () => { hdWanted = b.dataset.hd === '1'; await applyImagery(); });
+  b.onclick = () => { hdWanted = b.dataset.hd === '1'; applyImagery(); };
 });
 $('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
 $<HTMLInputElement>('exag').oninput = (e) => {

@@ -68,6 +68,8 @@ close-up detail.)
 | R18 | Better-looking imagery: colour, relief shading, close-up detail | Done: enhanced texture, normal-map lighting, procedural detail, viewer sliders |
 | R19 | Higher-resolution imagery (Norge i bilder, Vantor) | Researched: Norge i bilder needs an access token; Vantor offers APIs with a subscription |
 | R17 | Choose any resolution level for elevation | Done: Kartverket 1–100 m, Copernicus 10–100 m. GIS DEM at full chosen resolution; game heightmap up to 8193²; browser mesh up to 2048 segments per tile |
+| R20 | High-res satellite imagery in the 3D view, full detail near the camera | Done: Esri World Imagery streamed as a clipmap, down to 0.15-0.3 m; view only |
+| R21 | 3D view without choosing a dated scene | Done: "High-res satellite" in step 3 builds elevation only (scene key `none`) |
 
 ## Decisions
 
