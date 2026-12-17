@@ -2,7 +2,7 @@
  * Terrain shader for the 3D viewer.
  *
  * - Colour: Sentinel-2 texture, or high-resolution imagery streamed around the camera
- *   (hdImagery.ts), with adjustable brightness/saturation.
+ *   (hdImagery.ts).
  * - Shading: per-pixel lighting from a normal map baked from the elevation data at up to
  *   2048 px per tile, so relief stays crisp even where the mesh LOD is coarse.
  *   The satellite image already contains real shadows; "shade" blends extra relief on top.
@@ -20,8 +20,6 @@ export interface TerrainUniforms extends HdUniforms {
   shade: THREE.IUniform<number>;
   ambient: THREE.IUniform<number>;
   detail: THREE.IUniform<number>;
-  brightness: THREE.IUniform<number>;
-  saturation: THREE.IUniform<number>;
   /** 1 = high-resolution imagery (where it has loaded), 0 = Sentinel-2. */
   useHd: THREE.IUniform<number>;
 }
@@ -35,8 +33,6 @@ export function sharedUniforms(): TerrainUniforms {
     shade: { value: 0.7 },
     ambient: { value: 0.35 },
     detail: { value: 0.5 },
-    brightness: { value: 1.0 },
-    saturation: { value: 1.0 },
     useHd: { value: 0 },
     hdTiles: { value: null },
     hdPages: { value: null },
@@ -74,7 +70,7 @@ const fragmentShader = /* glsl */ `
   uniform sampler2D map;
   uniform sampler2D normalMap;
   uniform vec3 sunDir;
-  uniform float exag, shade, ambient, detail, brightness, saturation, useHd;
+  uniform float exag, shade, ambient, detail, useHd;
   uniform sampler2DArray hdTiles; // one layer per zoom level, 8x8 map tiles each
   uniform sampler2D hdPages;      // which of those map tiles have loaded
   uniform vec2 hdWin[HD_LEVELS];  // first map tile of each level's window
@@ -165,10 +161,7 @@ const fragmentShader = /* glsl */ `
       col *= 1.0 + (nz - 0.5) * synth * fade * mix(0.35, 0.8, steep);
     }
 
-    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = mix(vec3(lum), col, saturation) * brightness * tint;
-
-    gl_FragColor = vec4(col, 1.0);
+    gl_FragColor = vec4(col * tint, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     #include <fog_fragment>

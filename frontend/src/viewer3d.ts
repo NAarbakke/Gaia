@@ -376,14 +376,16 @@ export class TerrainViewer {
       const fps = (this.frames * 1000) / (now - this.lastFps);
       this.frames = 0;
       this.lastFps = now;
-      const levels = new Map<number, number>();
-      this.forEachChunk((c) => levels.set(c.level, (levels.get(c.level) ?? 0) + 1));
-      const lv = [...levels].sort((a, b) => a[0] - b[0]).map(([l, n]) => `L${l}:${n}`).join(' ');
-      this.statsEl.textContent =
-        `${fps.toFixed(0)} fps\n` +
-        `${this.renderer.info.render.triangles.toLocaleString()} triangles drawn\n` +
-        `${this.tiles.length} tiles, ${this.tiles.reduce((a, t) => a + t.chunks.length, 0)} chunks\n${lv}\n` +
-        `L0 = full detail, each level halves it`;
+      const hd = this.hdStatus;
+      const lines = [`${fps.toFixed(0)} fps`];
+      if (hd) lines.push(hd.mpp === null ? 'Imagery loading…' : `Imagery ${hd.mpp.toFixed(hd.mpp < 1 ? 2 : 1)} m/px${hd.pending ? ', loading…' : ''}`);
+      if (this.lodColors) {
+        const levels = new Map<number, number>();
+        this.forEachChunk((c) => levels.set(c.level, (levels.get(c.level) ?? 0) + 1));
+        lines.push(`${this.renderer.info.render.triangles.toLocaleString()} triangles`,
+                   [...levels].sort((a, b) => a[0] - b[0]).map(([l, n]) => `L${l}:${n}`).join(' '));
+      }
+      this.statsEl.textContent = lines.join('\n');
     }
   };
 

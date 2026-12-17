@@ -15,6 +15,7 @@ let region: { name: string; geometry: Geometry } | null = null;
 let grid: GridResp | null = null;
 const selected = new Set<string>();
 let built = new Set<string>();
+let building = false;
 /** The chosen imagery: a Sentinel-2 scene, or { key: NO_IMAGERY } for elevation + streamed high-res only. */
 let acq: Pick<Acquisition, 'key'> | null = null;
 const noScene = () => acq?.key === NO_IMAGERY;
@@ -218,13 +219,12 @@ function setSelected(id: string, on: boolean) {
 function updateSelectionUi() {
   const n = selected.size;
   const nBuilt = [...selected].filter((id) => built.has(id)).length;
-  $('sel-info').textContent = `${n} selected` + (acq ? ` · ${nBuilt} built${noScene() ? '' : ' for this scene'}` : '');
-  $<HTMLButtonElement>('btn-build').disabled = !acq || n === 0 || nBuilt === n;
+  $('sel-info').textContent = `${n} selected` + (acq ? ` · ${nBuilt} built` : '');
+  $<HTMLButtonElement>('btn-build').disabled = building || !acq || n === 0 || nBuilt === n;
   $('next-step').textContent =
-    !grid ? 'Next: choose an area and click “Make tile grid” (step 1).'
-    : n === 0 ? 'Next: select tiles on the map (step 2).'
-    : !acq ? 'Next: choose imagery: high-res satellite, or search for a Sentinel-2 scene (step 3).'
-    : nBuilt < n ? `Next: click “Build selected tiles” (${n - nBuilt} of ${n} not built with this ${noScene() ? 'elevation' : 'scene + elevation'}).`
+    !grid ? 'Next: make a tile grid (step 1)'
+    : n === 0 ? 'Next: select tiles on the map'
+    : !acq ? 'Next: choose imagery (step 3)'
     : '';
   $<HTMLButtonElement>('btn-3d').disabled = nBuilt === 0;
   $<HTMLButtonElement>('btn-qgis').disabled = nBuilt === 0;
@@ -353,7 +353,7 @@ async function chooseImagery(a: Acquisition | null, el: HTMLElement) {
   document.querySelectorAll('.scene').forEach((s) => s.classList.remove('chosen'));
   el.classList.add('chosen');
   src('footprint')?.setData(a ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: a.footprint }] } : EMPTY);
-  $('acq-info').textContent = a ? `Scene ${a.date} (${a.platform})` : 'High-res satellite (no date), elevation only in downloads';
+  $('acq-info').textContent = a ? `Scene ${a.date} (${a.platform})` : 'High-res satellite';
   await refreshBuilt();
 }
 $('scene-none').onclick = () => guard(() => chooseImagery(null, $('scene-none')));
@@ -375,28 +375,57 @@ $('btn-scenes').onclick = () => guard(async () => {
     el.onclick = () => guard(() => chooseImagery(a, el));
     box.appendChild(el);
   }
-  status(`${list.length} acquisitions. "Cloud" is for the whole 110 km granule; check the thumbnail.`);
+  status(`${list.length} scenes found`);
 });
 
 // ---------- build ----------
+/** "45 s", "2 min", "1 h 5 min"; coarse, as the time left is an estimate. */
+function duration(sec: number): string {
+  if (sec < 55) return `${Math.max(5, Math.ceil(sec / 5) * 5)} s`;
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
 $('btn-build').onclick = () => guard(async () => {
   if (!acq) return;
-  const ids = [...selected];
-  const { job_id } = await api.build(acq.key, elevSource(), elevRes(), ids);
-  const info = $('build-info');
-  for (;;) {
-    const j = await api.job(job_id);
-    info.textContent = `Built ${j.done}/${j.total}` + (j.failed ? ` · ${j.failed} failed` : '');
-    for (const [id, s] of Object.entries(j.tiles)) {
-      if (s === 'done' && !built.has(id)) { built.add(id); map.setFeatureState({ source: 'grid', id }, { built: true }); }
+  const key = acq.key, elev = elevKey();
+  const ids = [...selected].filter((id) => !built.has(id));
+  const bar = $<HTMLProgressElement>('build-bar'), info = $('build-info');
+  building = true;
+  updateSelectionUi();
+  bar.value = 0;
+  info.textContent = 'Starting…';
+  $('build-progress').hidden = false;
+  try {
+    const { job_id } = await api.build(key, elevSource(), elevRes(), ids);
+    for (;;) {
+      const j = await api.job(job_id);
+      bar.value = j.progress;
+      bar.classList.toggle('waiting', !j.finished && j.eta === null);
+      const failed = j.failed ? ` · ${j.failed} failed` : '';
+      // Colour finished tiles, unless another scene or elevation was chosen meanwhile.
+      if (acq.key === key && elevKey() === elev) {
+        for (const [id, s] of Object.entries(j.tiles)) {
+          if (s === 'done' && !built.has(id)) { built.add(id); map.setFeatureState({ source: 'grid', id }, { built: true }); }
+        }
+        updateSelectionUi();
+      }
+      if (j.finished) {
+        info.textContent = `${j.done} of ${j.total} built in ${duration(j.elapsed)}${failed}`;
+        const errs = Object.entries(j.errors);
+        if (errs.length) status(errs.map(([id, e]) => `${id}: ${e}`).join('\n'), true);
+        break;
+      }
+      info.textContent = `${Math.floor(j.progress * 100)}% · ${j.done} of ${j.total} tiles${failed} · `
+        + (j.eta === null ? 'estimating time…' : `about ${duration(j.eta)} left`);
+      await new Promise((r) => setTimeout(r, 1000));
     }
+  } catch (e) {
+    $('build-progress').hidden = true;
+    throw e;
+  } finally {
+    building = false;
     updateSelectionUi();
-    if (j.finished) {
-      const errs = Object.entries(j.errors);
-      if (errs.length) status(errs.map(([id, e]) => `${id}: ${e}`).join('\n'));
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 1500));
   }
 });
 
@@ -411,7 +440,7 @@ $('btn-qgis').onclick = () => guard(async () => {
   if (!acq) return;
   status('Stitching tiles for QGIS…');
   await api.exportQgis(acq.key, elevKey(), builtSelection());
-  status('Export downloaded. Open gaia.qgs; see README.txt inside for the 3D view.');
+  status('Export downloaded. Open gaia.qgs in QGIS.');
 });
 
 // ---------- 3D ----------
@@ -423,37 +452,16 @@ $('btn-3d').onclick = () => guard(async () => {
   viewer.exaggeration = Number($<HTMLInputElement>('exag').value);
   viewer.lodBias = Number($<HTMLInputElement>('lod-bias').value);
   sun();
-  for (const k of ['shade', 'detail', 'brightness', 'saturation'] as const) viewer.uniforms[k].value = Number($<HTMLInputElement>(k).value);
+  for (const k of ['shade', 'detail'] as const) viewer.uniforms[k].value = Number($<HTMLInputElement>(k).value);
   const problems = await viewer.load(noScene() ? null : acq.key, elevKey(), builtSelection(),
     (d, t) => ($('viewer-stats').textContent = `Loading ${d}/${t} tiles…`));
   $('viewer-problems').textContent = problems.join('\n');
-  applyImagery();
-});
-
-// Imagery in the 3D view: Sentinel-2 (built, downloadable) or streamed high-res (view only).
-let hdWanted = false;
-function applyImagery() {
-  const hd = hdWanted || noScene();
-  document.querySelectorAll<HTMLButtonElement>('#imagery-seg button').forEach((b) => {
-    b.classList.toggle('on', (b.dataset.hd === '1') === hd);
-    b.disabled = b.dataset.hd === '0' && noScene();
-  });
-  $<HTMLInputElement>('detail').disabled = hd; // synthetic detail is only for the 10 m imagery
+  // Imagery follows step 3: the built Sentinel-2 scene, or streamed high-res (view only).
+  const hd = noScene();
+  viewer.setHdImagery(hd);
+  $('detail-row').hidden = hd; // synthetic detail is only for the 10 m imagery
   $('viewer-attrib').hidden = !hd;
   $('viewer-attrib').textContent = ESRI_ATTRIBUTION;
-  viewer?.setHdImagery(hd);
-  imageryNote();
-}
-function imageryNote() {
-  if ($('viewer').hidden) return;
-  const s = viewer?.hdStatus;
-  $('imagery-note').textContent = !s ? 'Your built imagery: all bands, chosen date, in downloads.'
-    : (s.mpp === null ? 'Loading…' : `Sharpest now: ${s.mpp.toFixed(s.mpp < 1 ? 2 : 1)} m per pixel${s.pending ? ', loading more…' : '.'}`)
-      + ' Move closer for more detail. Photo dates vary. View only: not saved or exported.';
-}
-setInterval(imageryNote, 500);
-document.querySelectorAll<HTMLButtonElement>('#imagery-seg button').forEach((b) => {
-  b.onclick = () => { hdWanted = b.dataset.hd === '1'; applyImagery(); };
 });
 $('btn-3d-close').onclick = () => { viewer?.stop(); $('viewer').hidden = true; };
 $<HTMLInputElement>('exag').oninput = (e) => {
@@ -472,8 +480,6 @@ for (const [id, unit, apply] of [
   ['sun-el', '°', sun],
   ['shade', '', (v: number) => viewer && (viewer.uniforms.shade.value = v)],
   ['detail', '', (v: number) => viewer && (viewer.uniforms.detail.value = v)],
-  ['brightness', '', (v: number) => viewer && (viewer.uniforms.brightness.value = v)],
-  ['saturation', '', (v: number) => viewer && (viewer.uniforms.saturation.value = v)],
 ] as [string, string, (v: number) => void][]) {
   $<HTMLInputElement>(id).oninput = (e) => {
     const v = Number((e.target as HTMLInputElement).value);
@@ -546,15 +552,14 @@ function fillResolutions() {
   updateElevNote();
 }
 
+/** Details as a tooltip on the resolution picker. */
 function updateElevNote() {
   const s = elevSources[elevSource()];
+  if (!s) return;
   const r = elevRes();
   const mesh = Math.min(2048, 2 ** Math.ceil(Math.log2(Math.max(64, 10000 / r))));
-  $('elev-note').textContent =
-    `Heights in m (${s.datum}). For a 10 km tile: GIS DEM ${Math.round(10000 / r)}² px, ` +
-    `3D mesh ${mesh} segments (${(10000 / mesh).toFixed(1)} m)` +
-    (r <= 2 ? '. 1–2 m tiles are large (up to ~170 MB) and take a few minutes each.' : '.') +
-    (elevSource().startsWith('kartverket') ? ' Outside Norway, Copernicus fills in.' : '');
+  $('elev-res').title = `Heights in m (${s.datum}). 10 km tile: DEM ${Math.round(10000 / r)}² px, 3D mesh ${mesh} segments.`
+    + (elevSource().startsWith('kartverket') ? ' Outside Norway: Copernicus.' : '');
 }
 
 $('elev-source').onchange = () => { fillResolutions(); void guard(refreshBuilt); };

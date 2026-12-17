@@ -21,6 +21,8 @@ from rasterio.io import MemoryFile
 from rasterio.transform import array_bounds, from_origin
 from rasterio.warp import reproject, transform_bounds
 
+from . import progress
+
 WCS_URL = "https://wcs.geonorge.no/skwms1/wcs.hoyde-{layer}-nhm-{epsg}"
 POINT_URL = "https://ws.geonorge.no/hoydedata/v1/datakilder/{layer}1/punkt"
 ZONES = {32: 25832, 33: 25833, 35: 25835}
@@ -71,8 +73,9 @@ def _fetch_grid(layer: str, sepsg: int, x0: float, y1: float, res: float, W: int
             jobs.append((r0, c0, h, w, bbox))
     with ThreadPoolExecutor(max_workers=4) as ex:
         results = ex.map(lambda j: (j, _get_block(layer, sepsg, j[4], j[3], j[2])), jobs)
-        for (r0, c0, h, w, _), arr in results:
+        for i, ((r0, c0, h, w, _), arr) in enumerate(results, 1):
             out[r0:r0 + h, c0:c0 + w] = arr
+            progress.report(i / len(jobs))
     return out
 
 

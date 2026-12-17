@@ -20,14 +20,13 @@
         </svg>
         <div>
           <h1>Gaia</h1>
-          <p>Sentinel-2 &amp; elevation tiles</p>
         </div>
       </header>
       <div class="scroll">
 
       <section>
         <h2><span class="step">1</span>Area</h2>
-        <p class="hint">Click a country on the map, or draw a rectangle.</p>
+        <p class="hint">Click a country, or draw a rectangle.</p>
         <div class="row">
           <button id="btn-rect">Draw rectangle</button>
         </div>
@@ -39,7 +38,7 @@
 
       <section>
         <h2><span class="step">2</span>Tiles</h2>
-        <p class="hint">Click tiles to select. <kbd>Shift</kbd> + drag to box-select, <kbd>Alt</kbd> + click to deselect.</p>
+        <p class="hint"><kbd>Shift</kbd> drag to select many, <kbd>Alt</kbd> click to deselect.</p>
         <div class="row">
           <button id="btn-clear">Clear selection</button>
         </div>
@@ -48,11 +47,10 @@
 
       <section>
         <h2><span class="step">3</span>Imagery</h2>
-        <button id="scene-none" class="scene">
-          <span class="meta"><b>High-res satellite</b> · no date<br>
-          Sharpest in the 3D view (down to about 0.2 m). Builds elevation only; the imagery is view only.</span>
+        <button id="scene-none" class="scene" title="Esri imagery, about 0.15–0.3 m per pixel. 3D view only: downloads and exports contain elevation only.">
+          <span class="meta"><b>High-res satellite</b><br>No date · 3D view only</span>
         </button>
-        <p class="hint">Or pick a Sentinel-2 scene from a date: 10 m, all bands, included in downloads.</p>
+        <p class="hint">Or a Sentinel-2 scene (10 m, downloadable):</p>
         <div class="row">
           <label>From <input id="date-from" type="date" /></label>
           <label>To <input id="date-to" type="date" /></label>
@@ -67,10 +65,12 @@
         <div id="acq-info" class="value">No scene chosen</div>
         <label>Elevation source <select id="elev-source"></select></label>
         <label>Elevation resolution <select id="elev-res"></select></label>
-        <div id="elev-note" class="hint"></div>
         <div id="next-step" class="next-step"></div>
         <button id="btn-build" class="primary" disabled>Build selected tiles</button>
-        <div id="build-info" class="value"></div>
+        <div id="build-progress" hidden>
+          <progress id="build-bar" max="1" value="0" aria-label="Build progress"></progress>
+          <div id="build-info"></div>
+        </div>
         <div class="actions">
           <button id="btn-3d" disabled>Open 3D view</button>
           <button id="btn-download" disabled>Download tile</button>
@@ -80,7 +80,7 @@
 
       <section>
         <h2><span class="step">5</span>Elevation profile</h2>
-        <p class="hint">Click points on the map, double-click to finish. Uses the elevation source chosen in step 4.</p>
+        <p class="hint">Click points, double-click to finish.</p>
         <button id="btn-profile">Draw profile</button>
       </section>
       </div>
@@ -109,20 +109,11 @@
           <h3>Terrain</h3>
           <label class="slider">Exaggeration <input id="exag" type="range" min="1" max="4" step="0.1" value="1.5" /> <span id="exag-v">1.5×</span></label>
           <label class="slider">Mesh detail <input id="lod-bias" type="range" min="0.25" max="4" step="0.25" value="1" /> <span id="lod-bias-v">1×</span></label>
-          <label class="slider">Close-up detail <input id="detail" type="range" min="0" max="1" step="0.05" value="0.5" /> <span id="detail-v">0.5</span></label>
+          <label class="slider" id="detail-row">Close-up detail <input id="detail" type="range" min="0" max="1" step="0.05" value="0.5" /> <span id="detail-v">0.5</span></label>
           <h3>Lighting</h3>
           <label class="slider">Sun direction <input id="sun-az" type="range" min="0" max="360" step="5" value="225" /> <span id="sun-az-v">225°</span></label>
           <label class="slider">Sun height <input id="sun-el" type="range" min="5" max="85" step="1" value="35" /> <span id="sun-el-v">35°</span></label>
           <label class="slider">Relief shading <input id="shade" type="range" min="0" max="1" step="0.05" value="0.7" /> <span id="shade-v">0.7</span></label>
-          <h3>Imagery</h3>
-          <div class="seg" id="imagery-seg">
-            <button data-hd="0" class="on">Sentinel-2 (10 m)</button>
-            <button data-hd="1">High-res (Esri)</button>
-          </div>
-          <div id="imagery-note" class="hint"></div>
-          <h3>Colour</h3>
-          <label class="slider">Brightness <input id="brightness" type="range" min="0.5" max="2" step="0.05" value="1" /> <span id="brightness-v">1</span></label>
-          <label class="slider">Saturation <input id="saturation" type="range" min="0" max="2" step="0.05" value="1" /> <span id="saturation-v">1</span></label>
           <h3>Debug</h3>
           <label class="check"><input id="lod-colors" type="checkbox" /> Colour by LOD</label>
           <label class="check"><input id="wireframe" type="checkbox" /> Wireframe</label>

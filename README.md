@@ -31,9 +31,10 @@ Open http://localhost:5173.
    so downloads and exports have no imagery), or a Sentinel-2 scene: pick dates and a max cloud %, *Search scenes*, click one. An acquisition is
    everything one satellite captured over the area that day.
 5. **Elevation**: choose a source and resolution in step 4 (see below), then **Build**.
-   Imagery takes about 30 s per 10 km tile. Built tiles turn green.
+   A progress bar shows the estimated time left. Imagery takes about 30 s per 10 km tile. Built
+   tiles turn green.
 6. **Use**:
-   - *Open 3D view*: the selected built tiles as one terrain. Has sliders for vertical
+   - *Open 3D view*: the selected built tiles as one terrain, with the chosen imagery. Has sliders for vertical
      exaggeration and detail, and toggles for "Colour by LOD" and wireframe.
    - *Download tile*: a zip with GeoTIFFs plus game-engine heightmaps.
    - *Export stitched for QGIS*: mosaics plus `gaia.qgs`. See the README inside for the
@@ -55,7 +56,7 @@ Open http://localhost:5173.
 - Map elevation overlay and 3D map terrain: Tilezen/Mapzen terrain tiles (AWS Open Data, no key),
   toggled with **Elevation** and **3D** at the top-left of the map.
 - High-res imagery in the 3D view: Esri World Imagery, streamed around the camera as you move
-  (**High-res (Esri)** in the viewer). Down to about 0.15-0.3 m per pixel where Esri has it, with
+  (when *High-res satellite* is chosen in step 3 of the sidebar). Down to about 0.15-0.3 m per pixel where Esri has it, with
   any number of tiles open. View only: it is not saved to disk or included in downloads or QGIS
   exports (Esri's terms do not allow keeping copies). Photo dates vary.
 
@@ -108,8 +109,7 @@ GPU memory is fixed (about 17 MB per level, 7-8 levels for a few 10 km tiles).
 
 Sentinel-2 is 10 m per pixel, so the viewer adds detail in three ways:
 - **Colour:** the texture is built from the reflectance bands with a brighter, more
-  saturated curve than the standard true-colour image. Brightness and saturation are
-  adjustable in the viewer.
+  saturated curve than the standard true-colour image.
 - **Relief shading:** a normal map baked from the elevation data (up to 2048² per tile in
   the viewer) lights every pixel, so relief stays sharp even where the mesh is coarse.
   Sun direction, sun height and shading strength are adjustable.

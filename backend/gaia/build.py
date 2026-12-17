@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +22,7 @@ from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import reproject
 
-from . import elevation, stac
+from . import elevation, progress, stac
 from .config import GDAL_ENV, PIXEL, TILES_DIR
 from .grid import Tile
 
@@ -140,6 +140,8 @@ def build_imagery(tid: str, acq: str) -> dict:
     jobs["visual"] = ("visual", Resampling.bilinear, "uint8")
     with ThreadPoolExecutor(max_workers=6) as ex:
         futures = {k: ex.submit(_mosaic, items, a, crs, tr, n, r, d) for k, (a, r, d) in jobs.items()}
+        for i, _ in enumerate(as_completed(futures.values()), 1):
+            progress.report(0.85 * i / len(futures))
         res = {k: f.result() for k, f in futures.items()}
     if res["visual"] is None:
         raise RuntimeError("Scene has no true-colour asset for this tile")
@@ -312,7 +314,8 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
     G = n + 2 * pad
     # Coarse grids from a fine source are averaged from a finer fetch instead of point-sampled.
     f = max(1, math.ceil(pix / max(info["native"], 5))) if pix > info["native"] else 1
-    src = elevation.read_grid(source, crs, from_origin(x0 - pad * pix, y1 + pad * pix, pix / f, pix / f), G * f, G * f)
+    with progress.span(0, 0.6):
+        src = elevation.read_grid(source, crs, from_origin(x0 - pad * pix, y1 + pad * pix, pix / f, pix / f), G * f, G * f)
     if f > 1:
         src = src.reshape(G, f, G, f).mean(axis=(1, 3))
     src_tr = from_origin(x0 - pad * pix, y1 + pad * pix, pix, pix)
@@ -323,6 +326,7 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
     dem = src[pad:pad + n, pad:pad + n]
     _write(out / "dem.tif", dem[None], crs, from_origin(x0, y1, pix, pix), DEM_NODATA,
            descriptions=[f"Elevation (m, {info['datum']})"])
+    progress.report(0.7)
 
     # 3D mesh heightmap: samples on mesh vertices plus a 1-sample border for normals.
     hm = _resample(src, src_tr, crs, from_origin(x0 - 1.5 * step, y1 + 1.5 * step, step, step), segs + 3)
@@ -333,8 +337,10 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
     gh = _resample(src, src_tr, crs, from_origin(x0 - gstep / 2, y1 + gstep / 2, gstep, gstep), game + 1)
     gmin, gmax = float(gh.min()), float(gh.max())
     norm = np.round((gh - gmin) / max(gmax - gmin, 1e-6) * 65535).astype(np.uint16)
+    progress.report(0.8)
     Image.fromarray(norm).save(out / "heightmap16.png")
     norm.astype("<u2").tofile(out / "heightmap.r16")
+    progress.report(0.9)
 
     _write_normal_maps(out, src, src_tr, crs, x0, y1, t.size, n)
 
@@ -350,8 +356,16 @@ def build_elevation(tid: str, source: str, res: float) -> dict:
 
 
 def build_tile(tid: str, acq: str, source: str, res: float) -> None:
-    if not imagery_built(tid, acq) and not upgrade_imagery(tid, acq):
-        build_imagery(tid, acq)
     key = elev_key(source, res)
-    if not elevation_built(tid, key) and not upgrade_elevation(tid, key):
-        build_elevation(tid, source, res)
+    size = Tile.parse(tid).size
+    # Rough seconds for each part, only used to weight the progress bar.
+    pixels = (size / max(res, elevation.SOURCES[source]["native"])) ** 2
+    secs_img = 0 if imagery_built(tid, acq) else 5 + 25 * (size / 10_000) ** 2
+    secs_elev = 0 if elevation_built(tid, key) else 3 + 1.2e-6 * pixels
+    split = secs_img / ((secs_img + secs_elev) or 1)
+    with progress.span(0, split):
+        if not imagery_built(tid, acq) and not upgrade_imagery(tid, acq):
+            build_imagery(tid, acq)
+    with progress.span(split, 1):
+        if not elevation_built(tid, key) and not upgrade_elevation(tid, key):
+            build_elevation(tid, source, res)

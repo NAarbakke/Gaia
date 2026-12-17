@@ -12,6 +12,10 @@ export const NO_IMAGERY = 'none';
 export interface Job {
   id: string; acq: string; tiles: Record<string, string>; errors: Record<string, string>;
   finished: boolean; done: number; failed: number; total: number;
+  /** 0..1 */
+  progress: number;
+  /** Seconds; eta is null until there is enough progress to estimate from. */
+  elapsed: number; eta: number | null;
 }
 export interface ElevationSource {
   label: string; native: number; default_res: number; datum: string; resolutions: number[];

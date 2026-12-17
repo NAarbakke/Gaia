@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import elevation, export, grid, stac
+from . import elevation, export, grid, progress, stac
 from .build import build_tile, built_tiles, elev_key, is_built
 from .config import DATA, TILES_DIR
 
@@ -79,7 +80,9 @@ class BuildReq(BaseModel):
 
 def _run(job_id: str, tid: str, acq: str, source: str, res: float):
     job = _jobs[job_id]
+    job["started"] = job["started"] or time.monotonic()
     job["tiles"][tid] = "running"
+    progress.start(lambda f: job["fractions"].__setitem__(tid, f))
     try:
         build_tile(tid, acq, source, res)
         job["tiles"][tid] = "done"
@@ -87,6 +90,10 @@ def _run(job_id: str, tid: str, acq: str, source: str, res: float):
         traceback.print_exc()
         job["tiles"][tid] = "error"
         job["errors"][tid] = str(e)
+    finally:
+        progress.start(None)
+        job["fractions"][tid] = 1.0
+        job["elapsed"] = time.monotonic() - job["started"]
 
 
 @app.post("/api/build")
@@ -99,7 +106,8 @@ def build(req: BuildReq):
         raise HTTPException(400, str(e))
     key = elev_key(req.source, req.res)
     job_id = uuid.uuid4().hex[:10]
-    job = {"id": job_id, "acq": req.acq, "elev": key, "tiles": {}, "errors": {}}
+    job = {"id": job_id, "acq": req.acq, "elev": key, "tiles": {}, "errors": {},
+           "fractions": {}, "started": None, "elapsed": 0.0}
     with _jobs_lock:
         _jobs[job_id] = job
     for tid in req.tile_ids:
@@ -107,6 +115,7 @@ def build(req: BuildReq):
             job["tiles"][tid] = "done"
         else:
             job["tiles"][tid] = "queued"
+            job["fractions"][tid] = 0.0
             _executor.submit(_run, job_id, tid, req.acq, req.source, req.res)
     return {"job_id": job_id}
 
@@ -117,7 +126,14 @@ def job_status(job_id: str):
     if not job:
         raise HTTPException(404, "Unknown job")
     states = list(job["tiles"].values())
-    return {**job, "finished": all(s in ("done", "error") for s in states),
+    finished = all(s in ("done", "error") for s in states)
+    # Only tiles that needed work count; time left assumes the pace so far continues.
+    parts = list(job["fractions"].values())
+    fraction = sum(parts) / len(parts) if parts else 1.0
+    elapsed = job["elapsed"] or 0.0 if finished or not job["started"] else time.monotonic() - job["started"]
+    eta = elapsed * (1 - fraction) / fraction if fraction > 0.05 and elapsed > 3 else None
+    return {"id": job["id"], "tiles": job["tiles"], "errors": job["errors"], "finished": finished,
+            "progress": fraction, "elapsed": elapsed, "eta": eta,
             "done": states.count("done"), "failed": states.count("error"), "total": len(states)}
 
 
